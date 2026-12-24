@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Server Monitor</title>
+<meta name="description" content="Live state of one machine: processor, memory, swap, disk, uptime and the agent gateway process.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600&family=Gelasio:wght@400;600&display=swap">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<a class="skip" href="#sheet">Skip to the readings</a>
+
+<header class="masthead">
+  <div class="masthead-line">
+    <h1 class="imprint">Server Monitor</h1>
+    <span class="machine" id="machine">one machine, five measures</span>
+  </div>
+  <div class="head-rule">
+    <span class="guide" id="guide-first" aria-hidden="true">CPU</span>
+    <span class="guide-rule"></span>
+    <span class="guide" id="guide-last" aria-hidden="true">Gateway</span>
+  </div>
+  <p class="verdict" id="verdict" aria-live="polite">Reading the server.</p>
+  <p class="provenance" id="provenance">Sources: /proc, statfs, gateway.pid</p>
+</header>
+
+<div class="sheet-wrap">
+
+  <nav class="shoulder" aria-label="Entries on this sheet">
+    <h2>In this sheet</h2>
+    <ol id="index">
+      <li data-key="cpu"><a href="#entry-cpu">CPU</a></li>
+      <li data-key="ram"><a href="#entry-ram">Memory</a></li>
+      <li data-key="swap"><a href="#entry-swap">Swap</a></li>
+      <li data-key="disk"><a href="#entry-disk">Disk</a></li>
+      <li data-key="uptime"><a href="#entry-uptime">Uptime</a></li>
+      <li data-key="gateway"><a href="#entry-gateway">Gateway</a></li>
+    </ol>
+  </nav>
+
+  <main class="sheet" id="sheet">
+
+    <section class="entry" id="entry-cpu" data-key="cpu">
+      <h2 class="name">CPU</h2>
+      <p class="plate" data-plate>…</p>
+      <div class="body">
+        <p class="figure"><span class="value" data-value>…</span><span class="unit">%</span><span class="of" data-of></span></p>
+        <figure class="strip">
+          <figcaption class="strip-cap"><span data-cap>last five minutes</span><span data-scale>0–100 %</span></figcaption>
+          <svg class="plot" data-plot role="img" aria-label="Processor load over the last five minutes"></svg>
+        </figure>
+        <p class="note" data-note>Waiting for the first sample.</p>
+      </div>
+    </section>
+
+    <section class="entry" id="entry-ram" data-key="ram">
+      <h2 class="name">Memory</h2>
+      <p class="plate" data-plate>…</p>
+      <div class="body">
+        <p class="figure"><span class="value" data-value>…</span><span class="unit">%</span><span class="of" data-of></span></p>
+        <figure class="strip">
+          <figcaption class="strip-cap"><span data-cap>last five minutes</span><span data-scale>0–100 %</span></figcaption>
+          <svg class="plot" data-plot role="img" aria-label="Memory use over the last five minutes"></svg>
+        </figure>
+        <p class="note" data-note>Waiting for the first sample.</p>
+      </div>
+    </section>
+
+    <section class="entry" id="entry-swap" data-key="swap">
+      <h2 class="name">Swap</h2>
+      <p class="plate" data-plate>…</p>
+      <div class="body">
+        <p class="figure"><span class="value" data-value>…</span><span class="unit">%</span><span class="of" data-of></span></p>
+        <figure class="strip">
+          <figcaption class="strip-cap"><span data-cap>last five minutes</span><span data-scale>0–100 %</span></figcaption>
+          <svg class="plot" data-plot role="img" aria-label="Swap use over the last five minutes"></svg>
+        </figure>
+        <p class="note" data-note>Waiting for the first sample.</p>
+      </div>
+    </section>
+
+    <section class="entry" id="entry-disk" data-key="disk">
+      <h2 class="name">Disk</h2>
+      <p class="plate" data-plate>…</p>
+      <div class="body">
+        <p class="figure"><span class="value" data-value>…</span><span class="unit">%</span><span class="of" data-of>of /</span></p>
+        <figure class="strip">
+          <figcaption class="strip-cap"><span data-cap>last five minutes</span><span data-scale>0–100 %</span></figcaption>
+          <svg class="plot" data-plot role="img" aria-label="Disk use on the root filesystem over the last five minutes"></svg>
+        </figure>
+        <p class="note" data-note>Waiting for the first sample.</p>
+      </div>
+    </section>
+
+    <section class="entry thin" id="entry-uptime" data-key="uptime">
+      <h2 class="name">Uptime</h2>
+      <p class="plate" data-plate>Since boot</p>
+      <div class="body">
+        <p class="figure"><span class="value" data-value>…</span></p>
+        <p class="note" data-note>The machine has not restarted since this reading began.</p>
+      </div>
+    </section>
+
+    <section class="entry thin" id="entry-gateway" data-key="gateway">
+      <h2 class="name">Gateway</h2>
+      <p class="plate" data-plate>…</p>
+      <div class="body">
+        <p class="figure"><span class="value" data-value>…</span></p>
+        <p class="note" data-note>Reading the gateway pid file.</p>
+      </div>
+    </section>
+
+  </main>
+
+</div>
+
+<footer class="colophon">
+  <span id="stamp">Last reading …</span>
+  <span id="cadence">Recomputed every five seconds</span>
+  <span>Machine time shown in WIB (UTC+7)</span>
+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>
