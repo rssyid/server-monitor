@@ -8,11 +8,11 @@ web
 
 ## Users
 
-One person: the owner of this single VPS, checking health from both desktop and mobile browsers during the day and late at night (for example when the Telegram bot feels slow or stops responding). The job is a fast health check ("is anything wrong right now?"), followed by a quick look at the metric or process causing trouble.
+One person: the owner of this single VPS, checking health from both desktop and mobile browsers during the day and late at night (for example when the Telegram or WhatsApp bot feels slow or stops responding). The job is a fast health check ("is anything wrong right now?"), followed by a quick look at the metric or process causing trouble.
 
 ## Product Purpose
 
-Show the live state of this one machine: CPU (5-second interval delta), RAM (`MemAvailable`), swap, disk on `/`, host uptime, and the real status of the Hermes gateway process that runs the agent. Success means the owner can answer "is anything wrong?" on a single desktop screen or the top of a phone screen, and see the cause and recovery command immediately when something fails.
+Show the live state of this one machine: CPU (5-second interval delta), RAM (`MemAvailable`), swap, disk on `/`, host uptime, and the real status of the Hermes gateway process and its connected messaging channels (Telegram and WhatsApp). Success means the owner can answer "is anything wrong?" on a single desktop screen or the top of a phone screen, and see the cause and recovery command immediately when something fails.
 
 ## Positioning
 

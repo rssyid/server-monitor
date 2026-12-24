@@ -344,8 +344,12 @@ body {
   min-width: 0;
 }
 
-.pass-cell:nth-child(odd) {
+.pass-cell:nth-child(odd):not(.pass-cell-wide) {
   border-right: 1px solid var(--rule-soft);
+}
+
+.pass-cell-wide {
+  grid-column: 1 / -1;
 }
 
 .pass-cell dt {
@@ -366,6 +370,11 @@ body {
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
+
+.pass-cell dd[data-state="idle"] { color: var(--ink-muted); }
+.pass-cell dd[data-state="ok"] { color: var(--ok-ink); }
+.pass-cell dd[data-state="watch"] { color: var(--watch-row-muted); }
+.pass-cell dd[data-state="high"] { color: var(--high-text); }
 
 #host-load {
   font-size: 13px;

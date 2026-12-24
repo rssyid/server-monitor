@@ -108,6 +108,24 @@ function uptime() {
   };
 }
 
+function platformState(platforms, name) {
+  if (!platforms || typeof platforms !== 'object') return null;
+  if (typeof platforms[name]?.state === 'string') return platforms[name].state;
+  const suffix = `:${name}`;
+  const key = Object.keys(platforms).find((k) => k.endsWith(suffix));
+  return key && typeof platforms[key]?.state === 'string' ? platforms[key].state : null;
+}
+
+function parseGatewayState(state, nowMs = Date.now()) {
+  const updated = Date.parse(state?.updated_at || '');
+  return {
+    telegram: platformState(state?.platforms, 'telegram'),
+    whatsapp: platformState(state?.platforms, 'whatsapp'),
+    version: state?.code_version ?? null,
+    stateAgeSec: Number.isFinite(updated) ? Math.max(0, Math.round((nowMs - updated) / 1000)) : null,
+  };
+}
+
 // The gateway is not a systemd unit on this host: it is a tracked process that
 // writes its own pid file. Read that file, then confirm the process is alive and
 // is the process the file claims, so the panel never reports a state it did not
@@ -115,7 +133,7 @@ function uptime() {
 function gateway() {
   const pidFile = path.join(HERMES_HOME, 'gateway.pid');
   const stateFile = path.join(HERMES_HOME, 'gateway_state.json');
-  const result = { state: 'unknown', detail: 'no pid file', pid: null, processUptimeSec: null, telegram: null, version: null, stateAgeSec: null };
+  const result = { state: 'unknown', detail: 'no pid file', pid: null, processUptimeSec: null, telegram: null, whatsapp: null, version: null, stateAgeSec: null };
 
   let record;
   try {
@@ -164,10 +182,7 @@ function gateway() {
 
   try {
     const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-    result.telegram = state?.platforms?.telegram?.state ?? null;
-    result.version = state?.code_version ?? null;
-    const updated = Date.parse(state?.updated_at || '');
-    if (Number.isFinite(updated)) result.stateAgeSec = Math.max(0, Math.round((Date.now() - updated) / 1000));
+    Object.assign(result, parseGatewayState(state));
   } catch {
     /* state file is optional detail */
   }
@@ -231,4 +246,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { calcCpuPercent, parseMeminfo, payload };
+module.exports = { calcCpuPercent, parseMeminfo, parseGatewayState, payload };

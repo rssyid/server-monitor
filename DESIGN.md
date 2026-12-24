@@ -203,7 +203,7 @@ Sharp technical geometry with a single `2px` border radius (`--radius`) on panel
 ## Components
 
 - **Top Shell Bar (`.topbar`)**: full-bleed matte-slate header containing `Server Monitor` imprint, hostname, WIB timestamp, and `aria-live="polite"` verdict line.
-- **Machine Pass (`.pass`)**: segmented status panel holding Gateway heading, live status badge, gateway uptime/state readout, conditional full-border `.pass-alert` box (visible only when stopped or unclear), 2×2 `<dl>` grid (`PID`, `Telegram`, `Host uptime`, `Load avg`), and compact provenance footer.
+- **Machine Pass (`.pass`)**: segmented status panel holding Gateway heading, live status badge, gateway uptime/state readout, conditional tinted `.pass-alert` band (visible only when stopped or unclear), `<dl>` grid (`Telegram`, `WhatsApp`, `PID`, `Host uptime`, and full-width `Load avg`), and compact provenance footer.
 - **Live Metric Board (`.board`)**: fixed-column table-like panel displaying `CPU`, `Memory`, `Swap`, and `Disk` rows, each carrying detail text, right-aligned tabular percentage, inline 5-minute SVG sparkline, and status badge. Rows tinted `--watch-row` or `--high-row` hold their highlight until the metric returns in range.
 - **Status Badge (`.badge`)**: uppercase monospace pill (`2px` radius, `min-width: 72px`, `padding: 4px 10px`, 1px border) displaying `OK`, `IDLE`, `WATCH`, `HIGH`, `RUNNING`, `STOPPED`, or `CHECK`.
 - **5-Minute Sparkline (`.spark`)**: inline SVG on a shared `0–100%` scale anchored to server `data.ts`, with minute ticks, 50% faint guide, dashed `HIGH` threshold line (`11px` label), `1.5px` trace stroke (gaps broken above 15s), `4×4` square head marker, and vertical onset line with WIB `HH:MM` timestamp on threshold crossings.

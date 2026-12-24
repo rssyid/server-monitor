@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { calcCpuPercent, parseMeminfo, payload } = require('./server');
+const { calcCpuPercent, parseMeminfo, parseGatewayState, payload } = require('./server');
 
 test('calcCpuPercent falls back to cumulative percentage on first sample', () => {
   assert.equal(calcCpuPercent(null, { idle: 750, total: 1000 }), 25);
@@ -40,6 +40,36 @@ test('parseMeminfo converts kB fields to bytes and handles missing values', () =
   });
 });
 
+test('parseGatewayState reads telegram, whatsapp, and profile-prefixed keys', () => {
+  const now = Date.parse('2026-12-24T09:00:00Z');
+  assert.deepEqual(
+    parseGatewayState({
+      platforms: {
+        telegram: { state: 'connected' },
+        whatsapp: { state: 'fatal' },
+      },
+      code_version: '0.23.5',
+      updated_at: '2026-12-24T08:59:45Z',
+    }, now),
+    { telegram: 'connected', whatsapp: 'fatal', version: '0.23.5', stateAgeSec: 15 },
+  );
+
+  assert.deepEqual(
+    parseGatewayState({
+      platforms: {
+        'work:whatsapp': { state: 'connected' },
+        'work:telegram': { state: 'paused' },
+      },
+    }, now),
+    { telegram: 'paused', whatsapp: 'connected', version: null, stateAgeSec: null },
+  );
+
+  assert.deepEqual(
+    parseGatewayState({}, now),
+    { telegram: null, whatsapp: null, version: null, stateAgeSec: null },
+  );
+});
+
 test('payload returns expected API structure', () => {
   const data = payload();
   for (const key of ['ts', 'windowSeconds', 'sampleSeconds', 'thresholds', 'cpu', 'ram', 'swap', 'disk', 'uptime', 'gateway', 'host']) {
@@ -53,6 +83,8 @@ test('payload returns expected API structure', () => {
   assert.equal(typeof data.swap.percent, 'number');
   assert.equal(typeof data.disk.percent, 'number');
   assert.ok(['running', 'stopped', 'unknown'].includes(data.gateway.state));
+  assert.ok('telegram' in data.gateway);
+  assert.ok('whatsapp' in data.gateway);
   assert.equal(Array.isArray(data.host.loadavg), true);
   assert.equal(data.host.loadavg.length, 3);
 });

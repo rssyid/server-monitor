@@ -231,8 +231,33 @@
       gwAlertAction.textContent = 'Check ~/.hermes/gateway.pid.';
     }
 
+    function channelState(value) {
+      if (!value) return { text: 'none', state: 'idle' };
+      if (/^connected$/i.test(value)) return { text: value, state: 'ok' };
+      if (/fatal|error|disconnected|failed|offline/i.test(value)) return { text: value, state: 'high' };
+      return { text: value, state: 'watch' };
+    }
+
+    function channelVerdict(channels, targetState) {
+      const bad = channels.filter((c) => c.state === targetState);
+      if (!bad.length) return null;
+      if (bad.length === 2) {
+        return bad[0].text === bad[1].text
+          ? `${bad[0].label} and ${bad[1].label} are ${bad[0].text}.`
+          : `${bad[0].label} is ${bad[0].text}; ${bad[1].label} is ${bad[1].text}.`;
+      }
+      return `${bad[0].label} is ${bad[0].text}.`;
+    }
+
+    const tg = { label: 'Telegram', ...channelState(gw.telegram) };
+    const wa = { label: 'WhatsApp', ...channelState(gw.whatsapp) };
+    const channels = [tg, wa];
+
     byId('gw-pid').textContent = gw.pid !== null ? String(gw.pid) : 'none';
-    byId('gw-telegram').textContent = gw.telegram ? gw.telegram : 'none';
+    byId('gw-telegram').textContent = tg.text;
+    byId('gw-telegram').dataset.state = tg.state;
+    byId('gw-whatsapp').textContent = wa.text;
+    byId('gw-whatsapp').dataset.state = wa.state;
     byId('host-uptime').textContent = fmtDuration(data.uptime.seconds);
     byId('host-load').textContent = data.host.loadavg.map((n) => n.toFixed(2)).join(' / ');
     byId('host-platform').textContent = `${data.host.hostname} · ${data.host.platform}`;
@@ -240,14 +265,21 @@
     byId('stamp').textContent = `${clock.format(new Date(nowTs))} WIB`;
     byId('window-meta').textContent = `${Math.round(data.windowSeconds / 60)}m window · ${data.sampleSeconds}s step`;
 
+    const chHigh = channelVerdict(channels, 'high');
+    const chWatch = channelVerdict(channels, 'watch');
+
     if (gw.state === 'stopped') {
       setVerdict('Gateway is stopped. Run hermes gateway start to bring the agent back.', 'high');
     } else if (gw.state !== 'running') {
       setVerdict(`Gateway status unclear: ${gw.detail}.`, 'watch');
     } else if (worst.state === 'high') {
       setVerdict(`${LABELS[worst.key]} is high at ${worst.value}% (limit ${worst.high}%).`, 'high');
+    } else if (chHigh) {
+      setVerdict(chHigh, 'high');
     } else if (worst.state === 'watch') {
       setVerdict(`${LABELS[worst.key]} is elevated at ${worst.value}% (watch ${worst.watch}%, high ${worst.high}%).`, 'watch');
+    } else if (chWatch) {
+      setVerdict(chWatch, 'watch');
     } else {
       setVerdict('All systems normal.', 'ok');
     }
