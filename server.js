@@ -11,7 +11,6 @@ const HERMES_HOME = process.env.HERMES_HOME || path.join(os.homedir(), '.hermes'
 
 const SAMPLE_MS = 5000;
 const WINDOW_SAMPLES = 61; // five minutes at one sample every five seconds
-const GB = 1024 ** 3;
 
 // Thresholds are per metric: the share of a disk that is worrying is not the
 // share of swap that is worrying.
@@ -23,12 +22,13 @@ const THRESHOLDS = {
 };
 
 const history = [];
+let prevCpu = null;
 
 function bytes(n) {
   return Number.isFinite(n) ? n : 0;
 }
 
-function cpuPercent() {
+function readCpuTotals() {
   const cpus = os.cpus();
   let idle = 0;
   let total = 0;
@@ -36,27 +36,56 @@ function cpuPercent() {
     for (const type of Object.keys(cpu.times)) total += cpu.times[type];
     idle += cpu.times.idle;
   }
-  if (!total) return 0;
-  return Math.round(100 - (100 * idle) / total);
+  return { idle, total };
 }
 
-function memory() {
-  const total = os.totalmem();
-  const free = os.freemem();
-  const used = total - free;
+function calcCpuPercent(prev, curr) {
+  let idle = curr.idle;
+  let total = curr.total;
+  if (prev) {
+    idle = curr.idle - prev.idle;
+    total = curr.total - prev.total;
+  }
+  if (!total || total <= 0) return 0;
+  const pct = Math.round(100 - (100 * idle) / total);
+  return Math.max(0, Math.min(100, pct));
+}
+
+function parseMeminfo(text) {
+  const out = { memTotal: null, memAvailable: null, swapTotal: null, swapFree: null };
+  if (typeof text !== 'string') return out;
+  for (const line of text.split('\n')) {
+    const parts = line.split(/\s+/);
+    const val = parseInt(parts[1], 10);
+    if (!Number.isFinite(val)) continue;
+    if (parts[0] === 'MemTotal:') out.memTotal = val * 1024;
+    else if (parts[0] === 'MemAvailable:') out.memAvailable = val * 1024;
+    else if (parts[0] === 'SwapTotal:') out.swapTotal = val * 1024;
+    else if (parts[0] === 'SwapFree:') out.swapFree = val * 1024;
+  }
+  return out;
+}
+
+function readMeminfo() {
+  try {
+    return parseMeminfo(fs.readFileSync('/proc/meminfo', 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function memory(info = readMeminfo()) {
+  const total = info?.memTotal ?? os.totalmem();
+  const free = info?.memAvailable ?? os.freemem();
+  const used = Math.max(0, total - free);
   return { total, used, free, percent: total ? Math.round((used / total) * 100) : 0 };
 }
 
-function swap() {
-  const out = fs.readFileSync('/proc/meminfo', 'utf8');
-  let total = 0;
-  let free = 0;
-  for (const line of out.split('\n')) {
-    if (line.startsWith('SwapTotal:')) total = parseInt(line.split(/\s+/)[1], 10) * 1024;
-    if (line.startsWith('SwapFree:')) free = parseInt(line.split(/\s+/)[1], 10) * 1024;
-  }
-  const used = total - free;
-  return { total: bytes(total), used: bytes(used), free: bytes(free), percent: total ? Math.round((used / total) * 100) : 0 };
+function swap(info = readMeminfo()) {
+  const total = bytes(info?.swapTotal ?? 0);
+  const free = bytes(info?.swapFree ?? 0);
+  const used = Math.max(0, total - free);
+  return { total, used, free, percent: total ? Math.round((used / total) * 100) : 0 };
 }
 
 function disk() {
@@ -147,11 +176,15 @@ function gateway() {
 }
 
 function sample() {
+  const curr = readCpuTotals();
+  const cpu = calcCpuPercent(prevCpu, curr);
+  prevCpu = curr;
+  const info = readMeminfo();
   const point = {
     t: Date.now(),
-    cpu: cpuPercent(),
-    ram: memory().percent,
-    swap: swap().percent,
+    cpu,
+    ram: memory(info).percent,
+    swap: swap(info).percent,
     disk: disk().percent,
   };
   history.push(point);
@@ -164,15 +197,16 @@ function series(key) {
 }
 
 function payload() {
-  const mem = memory();
-  const sw = swap();
+  const info = readMeminfo();
+  const mem = memory(info);
+  const sw = swap(info);
   const dk = disk();
   return {
     ts: Date.now(),
     windowSeconds: (WINDOW_SAMPLES - 1) * (SAMPLE_MS / 1000),
     sampleSeconds: SAMPLE_MS / 1000,
     thresholds: THRESHOLDS,
-    cpu: { value: history.length ? history[history.length - 1].cpu : cpuPercent(), cores: os.cpus().length, history: series('cpu') },
+    cpu: { value: history.length ? history[history.length - 1].cpu : calcCpuPercent(null, readCpuTotals()), cores: os.cpus().length, history: series('cpu') },
     ram: { ...mem, history: series('ram') },
     swap: { ...sw, history: series('swap') },
     disk: { ...dk, history: series('disk') },
@@ -182,9 +216,6 @@ function payload() {
   };
 }
 
-sample();
-setInterval(sample, SAMPLE_MS);
-
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: 0, etag: false }));
 
 app.get('/api/stats', (req, res) => {
@@ -192,6 +223,12 @@ app.get('/api/stats', (req, res) => {
   res.json(payload());
 });
 
-app.listen(PORT, () => {
-  console.log(`Server monitor on http://localhost:${PORT}`);
-});
+if (require.main === module) {
+  sample();
+  setInterval(sample, SAMPLE_MS);
+  app.listen(PORT, () => {
+    console.log(`Server monitor on http://localhost:${PORT}`);
+  });
+}
+
+module.exports = { calcCpuPercent, parseMeminfo, payload };

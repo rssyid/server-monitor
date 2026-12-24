@@ -8,23 +8,23 @@ web
 
 ## Users
 
-One person: the owner of this single VPS, who opens the page occasionally from a desktop browser. The job is a fast health check ("is anything wrong right now?"), followed by a closer look at the specific metric that looks off.
+One person: the owner of this single VPS, checking health from both desktop and mobile browsers during the day and late at night (for example when the Telegram bot feels slow or stops responding). The job is a fast health check ("is anything wrong right now?"), followed by a quick look at the metric or process causing trouble.
 
 ## Product Purpose
 
-Show the live state of this one machine: CPU, RAM, swap, disk on `/`, uptime, and the real status of the Hermes gateway process that runs the agent. Success means the owner can answer "is anything wrong?" within seconds, and can read the detail behind a worrying number without leaving the page.
+Show the live state of this one machine: CPU (5-second interval delta), RAM (`MemAvailable`), swap, disk on `/`, host uptime, and the real status of the Hermes gateway process that runs the agent. Success means the owner can answer "is anything wrong?" on a single desktop screen or the top of a phone screen, and see the cause and recovery command immediately when something fails.
 
 ## Positioning
 
-It reports this specific machine's real state, including how the agent gateway actually runs (a tracked process, not a systemd unit), rather than the generic placeholder dashboard whose status panel cannot be true.
+It reports this specific machine's real state, including how the agent gateway actually runs (a tracked process verified via `gateway.pid` and `/proc/<pid>`, not a systemd unit), instead of a generic monitoring template.
 
 ## Operating Context
 
-Single page, no login, auto-refresh on a fixed interval, reachable on port 3001 over the public internet. Interface language is English. Visits are occasional and short, from a desktop browser. No build step: Express serves static HTML from `public/`.
+Single page, no login, auto-refresh every 5 seconds, reachable on port 3001 over the public internet. Interface language is plain, direct English written for an operator scanning quickly. Supports both light and dark viewing via `prefers-color-scheme`. No build step: Express 4 serves static HTML, CSS, and JS from `public/`.
 
 ## Capabilities and Constraints
 
-Confirmed: Express 4 backend, single `/api/stats` endpoint, static front end, no framework, no build tooling. Metrics available are CPU, RAM, swap, disk, uptime, and gateway process state. A rolling five-minute history of the live metrics may be added and served by the backend. Constraints the owner set: keep one page, no login, keep automatic refresh, keep the interface in English, keep port 3001 publicly reachable. The page must not state a fact the backend cannot verify.
+Confirmed: Express 4 backend, single `/api/stats` endpoint, static front end, no framework, no build tooling, zero new runtime dependencies. Metrics available are CPU, RAM, swap, disk, uptime, and gateway process state, with a rolling five-minute history served by the backend. Constraints: keep one page, no login, keep automatic 5-second refresh, keep the interface in English, keep port 3001 publicly reachable, show all 6 signals with live 5-minute trends directly (no hidden tabs), and never state a fact the backend did not verify.
 
 ## Brand Commitments
 
@@ -37,10 +37,10 @@ Live values from `/api/stats` on this host. No external benchmarks, no testimoni
 ## Product Principles
 
 - A status that cannot be true is worse than no status: every indicator must trace to a real check.
-- Answer the glance first, then reward the closer look.
-- One machine, one page: no dashboard furniture the owner does not use.
-- State the number plainly, including its unit, threshold, and time range.
+- Show the answer in one view: all six signals fit on desktop, and the gateway state leads on mobile.
+- State problems plainly with the cause, unit, limit, and next command.
+- Keep the code small and free of unnecessary abstractions or dependencies.
 
 ## Accessibility & Inclusion
 
-Target WCAG AA text contrast. Status must be conveyed by words or shape, never by colour alone. Continuously updating regions must be announced politely to assistive technology and must not steal focus.
+Target WCAG AA text contrast (at least 4.5:1 for body text, 3:1 for large text) in both light and dark themes. Status must be conveyed by words and badge styling, never by color alone. Live-updating regions announce changes politely without stealing focus, and motion respects `prefers-reduced-motion`.

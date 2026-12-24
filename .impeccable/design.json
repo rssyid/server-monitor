@@ -1,0 +1,238 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-24T08:41:00Z",
+  "title": "Design System: Gate Board",
+  "extensions": {
+    "colorMeta": {
+      "ground": {
+        "role": "neutral",
+        "displayName": "Concrete Ground",
+        "canonical": "#e6e8eb",
+        "tonalRamp": [
+          "#1d2024",
+          "#32373e",
+          "#525962",
+          "#78808a",
+          "#9fa6b0",
+          "#c2c7ce",
+          "#e6e8eb",
+          "#f4f5f7"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Panel Surface",
+        "canonical": "#f7f8fa",
+        "tonalRamp": [
+          "#1b1f26",
+          "#2f3641",
+          "#4d5663",
+          "#707b8a",
+          "#99a3b0",
+          "#c4cbd4",
+          "#e3e7ec",
+          "#f7f8fa"
+        ]
+      },
+      "shell": {
+        "role": "primary",
+        "displayName": "Slate Shell",
+        "canonical": "#14181d",
+        "tonalRamp": [
+          "#0a0d11",
+          "#14181d",
+          "#242b34",
+          "#3c4654",
+          "#5c6a7d",
+          "#8494a7",
+          "#bcc7d4",
+          "#e9eef3"
+        ]
+      },
+      "ok-ink": {
+        "role": "secondary",
+        "displayName": "Signal OK",
+        "canonical": "#156f4b",
+        "tonalRamp": [
+          "#082c1e",
+          "#0e4931",
+          "#156f4b",
+          "#1e9163",
+          "#36b07f",
+          "#66ca9f",
+          "#b6dec9",
+          "#e3f5ec"
+        ]
+      },
+      "watch-bg": {
+        "role": "secondary",
+        "displayName": "Signal Watch",
+        "canonical": "#ffd400",
+        "tonalRamp": [
+          "#332a00",
+          "#594a00",
+          "#877000",
+          "#b89900",
+          "#e0bb00",
+          "#ffd400",
+          "#ffea70",
+          "#fef7d6"
+        ]
+      },
+      "high-bg": {
+        "role": "tertiary",
+        "displayName": "Signal High",
+        "canonical": "#c4361f",
+        "tonalRamp": [
+          "#320d07",
+          "#5a170d",
+          "#8a2415",
+          "#c4361f",
+          "#dd573f",
+          "#eb8470",
+          "#f4bdb2",
+          "#fdebe8"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "verdict": {
+        "displayName": "Verdict",
+        "purpose": "Single-sentence status summary in the top bar."
+      },
+      "metric-value": {
+        "displayName": "Metric Value",
+        "purpose": "Live percentage readout per board row."
+      },
+      "pass-primary": {
+        "displayName": "Pass Primary",
+        "purpose": "Gateway uptime or state headline."
+      },
+      "metric-name": {
+        "displayName": "Metric Name",
+        "purpose": "Row title for CPU, Memory, Swap, or Disk."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Operator prose and alert messages."
+      },
+      "detail": {
+        "displayName": "Detail",
+        "purpose": "Inline hardware and capacity breakdowns."
+      },
+      "meta": {
+        "displayName": "Meta",
+        "purpose": "Hostnames, timestamps, footer provenance, and inline code."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Uppercase monospace badges, column headers, and SVG annotations."
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "row-tint",
+        "value": "background-color 180ms ease-out",
+        "purpose": "Smoothly shifts metric row background when crossing threshold limits; disabled under prefers-reduced-motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "desktop",
+        "value": "901px"
+      },
+      {
+        "name": "mobile",
+        "value": "900px"
+      },
+      {
+        "name": "compact",
+        "value": "440px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Status Badge (OK)",
+      "kind": "chip",
+      "refersTo": "badge-ok",
+      "description": "In-range semantic badge paired with explicit state text.",
+      "html": "<span class=\"ds-badge-ok\">OK</span>",
+      "css": ".ds-badge-ok { display: inline-flex; align-items: center; justify-content: center; min-width: 72px; padding: 4px 10px; border-radius: 2px; border: 1px solid var(--ok-border, #b6dec9); background: var(--ok-bg, #e3f5ec); color: var(--ok-ink, #156f4b); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }"
+    },
+    {
+      "name": "Status Badge (Watch)",
+      "kind": "chip",
+      "refersTo": "badge-watch",
+      "description": "Elevated warning badge for metrics above watch threshold.",
+      "html": "<span class=\"ds-badge-watch\">WATCH</span>",
+      "css": ".ds-badge-watch { display: inline-flex; align-items: center; justify-content: center; min-width: 72px; padding: 4px 10px; border-radius: 2px; border: 1px solid var(--watch-border, #d4b000); background: var(--watch-bg, #ffd400); color: var(--watch-ink, #111418); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }"
+    },
+    {
+      "name": "Status Badge (High)",
+      "kind": "chip",
+      "refersTo": "badge-high",
+      "description": "Critical alert badge for high metrics or a stopped gateway.",
+      "html": "<span class=\"ds-badge-high\">HIGH</span>",
+      "css": ".ds-badge-high { display: inline-flex; align-items: center; justify-content: center; min-width: 72px; padding: 4px 10px; border-radius: 2px; border: 1px solid var(--high-border, #9f2916); background: var(--high-bg, #c4361f); color: var(--high-ink, #ffffff); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }"
+    },
+    {
+      "name": "Status Badge (Idle)",
+      "kind": "chip",
+      "refersTo": "badge-idle",
+      "description": "Neutral badge for 0% or loading readings.",
+      "html": "<span class=\"ds-badge-idle\">IDLE</span>",
+      "css": ".ds-badge-idle { display: inline-flex; align-items: center; justify-content: center; min-width: 72px; padding: 4px 10px; border-radius: 2px; border: 1px solid var(--idle-border, #cfd4dc); background: var(--idle-bg, #eef0f3); color: var(--idle-ink, #4b5563); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }"
+    },
+    {
+      "name": "Top Shell Bar",
+      "kind": "nav",
+      "refersTo": "topbar",
+      "description": "Full-bleed matte-slate header with imprint, host, timestamp, and live verdict.",
+      "html": "<div class=\"ds-topbar\"><div class=\"ds-topbar-meta\"><span>SERVER MONITOR</span><span>vps-01 · 15:40:00 WIB</span></div><p class=\"ds-verdict\">All systems normal.</p></div>",
+      "css": ".ds-topbar { background: var(--shell, #14181d); color: var(--shell-ink, #f1f5f9); padding: 16px 24px 18px; border-bottom: 1px solid var(--shell-rule, #28303b); font-family: 'Barlow', system-ui, sans-serif; } .ds-topbar-meta { display: flex; justify-content: space-between; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--shell-muted, #9aa8b8); } .ds-verdict { margin: 10px 0 0; font-size: 20px; font-weight: 500; color: var(--ok-shell, #4ade9a); }"
+    },
+    {
+      "name": "Machine Pass Panel",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "Segmented left-hand panel carrying gateway status, alert box, and host facts.",
+      "html": "<div class=\"ds-panel\"><div class=\"ds-panel-head\"><span>GATEWAY</span><span class=\"ds-badge-ok\">RUNNING</span></div><div class=\"ds-primary\">3d 14h</div></div>",
+      "css": ".ds-panel { background: var(--surface, #f7f8fa); color: var(--ink, #111418); border: 1px solid var(--rule, #cfd4dc); border-radius: 2px; padding: 18px 20px; } .ds-panel-head { display: flex; justify-content: space-between; align-items: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.1em; color: var(--ink-muted, #4b5563); } .ds-primary { margin-top: 12px; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 28px; font-weight: 600; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Gate Board",
+    "overview": "Server Monitor pairs a segmented Machine Pass with a fixed-column Live Metric Board, inspired by airport departure documents where changed states light up in place instead of hiding inside tabs or nested cards. The surface is built for fast day-and-night health checks on desktop and phone, adapting automatically through prefers-color-scheme.\n\nIt rejects white SaaS card grids, drop shadows, glass effects, decorative icons, and scrolling editorial essays. Hairline borders organize data, and color only appears where a system state needs attention.",
+    "keyCharacteristics": [
+      "All six signals (Gateway, Host uptime, CPU, Memory, Swap, Disk) and four 5-minute trends fit in one desktop viewport.",
+      "Matte-slate top shell holds the hostname, WIB timestamp, and one-line verdict.",
+      "Color stays strictly semantic: emerald for OK/Running, signal yellow for Watch, vermilion for High/Stopped.",
+      "Machine Pass moves above the metric rows on mobile so a stopped gateway and its start command lead the first screen."
+    ],
+    "rules": [
+      {
+        "name": "The Quarantined Signal Rule",
+        "body": "Never spend yellow, red, or green on decorative chrome, icons, or chart fills; reserve them strictly for status badges, verdict text, threshold lines, and alerted rows.",
+        "section": "colors"
+      }
+    ],
+    "dos": [
+      "Do keep all functional labels, badges, captions, and SVG annotations at 11px or larger.",
+      "Do pair every color state with explicit text (OK, WATCH, HIGH, RUNNING, STOPPED, CHECK) so meaning never relies on color alone.",
+      "Do use data.ts (server clock) for the sparkline X-axis so browser clock drift cannot shift readings.",
+      "Do maintain WCAG AA contrast (>= 4.5:1) in both light and dark modes, tinting muted text on dark slate from slate (#9aa8b8)."
+    ],
+    "donts": [
+      "Don't add shadows, gradients, rounded side-stripe bars, nested cards, or decorative icons/emojis.",
+      "Don't put unverified claims or placeholder states in the UI; every status must trace to /proc, statfs, or gateway.pid.",
+      "Don't add client frameworks, charting libraries, or build steps."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "301434d28cb400245f2e4834dbb5d4d5e9cd0475beaef78c43dcc8cb378b7ddc"
+  }
+}

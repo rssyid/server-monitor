@@ -4,125 +4,151 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Server Monitor</title>
-<meta name="description" content="Live state of one machine: processor, memory, swap, disk, uptime and the agent gateway process.">
+<meta name="description" content="Live CPU, memory, swap, disk, uptime, and Hermes gateway status.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600&family=Gelasio:wght@400;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 
-<a class="skip" href="#sheet">Skip to the readings</a>
+<a class="skip" href="#main">Skip to live readings</a>
 
-<header class="masthead">
-  <div class="masthead-line">
-    <h1 class="imprint">Server Monitor</h1>
-    <span class="machine" id="machine">one machine, five measures</span>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="topbar-meta">
+      <div class="brand-group">
+        <h1 class="brand">Server Monitor</h1>
+        <span class="host" id="hostname">loading</span>
+      </div>
+      <span class="stamp" id="stamp">Updating…</span>
+    </div>
+    <p class="verdict" id="verdict" aria-live="polite" data-state="idle">Loading stats…</p>
   </div>
-  <div class="head-rule">
-    <span class="guide" id="guide-first" aria-hidden="true">CPU</span>
-    <span class="guide-rule"></span>
-    <span class="guide" id="guide-last" aria-hidden="true">Gateway</span>
-  </div>
-  <p class="verdict" id="verdict" aria-live="polite">Reading the server.</p>
-  <p class="provenance" id="provenance">Sources: /proc, statfs, gateway.pid</p>
 </header>
 
-<div class="sheet-wrap">
+<main class="layout" id="main">
 
-  <nav class="shoulder" aria-label="Entries on this sheet">
-    <h2>In this sheet</h2>
-    <ol id="index">
-      <li data-key="cpu"><a href="#entry-cpu">CPU</a></li>
-      <li data-key="ram"><a href="#entry-ram">Memory</a></li>
-      <li data-key="swap"><a href="#entry-swap">Swap</a></li>
-      <li data-key="disk"><a href="#entry-disk">Disk</a></li>
-      <li data-key="uptime"><a href="#entry-uptime">Uptime</a></li>
-      <li data-key="gateway"><a href="#entry-gateway">Gateway</a></li>
-    </ol>
-  </nav>
-
-  <main class="sheet" id="sheet">
-
-    <section class="entry" id="entry-cpu" data-key="cpu">
-      <h2 class="name">CPU</h2>
-      <p class="plate" data-plate>…</p>
-      <div class="body">
-        <p class="figure"><span class="value" data-value>…</span><span class="unit">%</span><span class="of" data-of></span></p>
-        <figure class="strip">
-          <figcaption class="strip-cap"><span data-cap>last five minutes</span><span data-scale>0–100 %</span></figcaption>
-          <svg class="plot" data-plot role="img" aria-label="Processor load over the last five minutes"></svg>
-        </figure>
-        <p class="note" data-note>Waiting for the first sample.</p>
+  <section class="pass" aria-labelledby="pass-heading">
+    <div class="pass-head">
+      <div class="pass-title-row">
+        <h2 id="pass-heading">Gateway</h2>
+        <span class="badge" id="gw-badge" data-state="idle">CHECK</span>
       </div>
-    </section>
+      <p class="pass-primary" id="gw-uptime">Checking…</p>
+    </div>
 
-    <section class="entry" id="entry-ram" data-key="ram">
-      <h2 class="name">Memory</h2>
-      <p class="plate" data-plate>…</p>
-      <div class="body">
-        <p class="figure"><span class="value" data-value>…</span><span class="unit">%</span><span class="of" data-of></span></p>
-        <figure class="strip">
-          <figcaption class="strip-cap"><span data-cap>last five minutes</span><span data-scale>0–100 %</span></figcaption>
-          <svg class="plot" data-plot role="img" aria-label="Memory use over the last five minutes"></svg>
-        </figure>
-        <p class="note" data-note>Waiting for the first sample.</p>
+    <div class="pass-alert" id="gw-alert" role="alert" hidden>
+      <p class="alert-detail" id="gw-alert-detail"></p>
+      <p class="alert-action" id="gw-alert-action"></p>
+    </div>
+
+    <dl class="pass-grid">
+      <div class="pass-cell">
+        <dt>PID</dt>
+        <dd id="gw-pid">none</dd>
       </div>
-    </section>
-
-    <section class="entry" id="entry-swap" data-key="swap">
-      <h2 class="name">Swap</h2>
-      <p class="plate" data-plate>…</p>
-      <div class="body">
-        <p class="figure"><span class="value" data-value>…</span><span class="unit">%</span><span class="of" data-of></span></p>
-        <figure class="strip">
-          <figcaption class="strip-cap"><span data-cap>last five minutes</span><span data-scale>0–100 %</span></figcaption>
-          <svg class="plot" data-plot role="img" aria-label="Swap use over the last five minutes"></svg>
-        </figure>
-        <p class="note" data-note>Waiting for the first sample.</p>
+      <div class="pass-cell">
+        <dt>Telegram</dt>
+        <dd id="gw-telegram">none</dd>
       </div>
-    </section>
-
-    <section class="entry" id="entry-disk" data-key="disk">
-      <h2 class="name">Disk</h2>
-      <p class="plate" data-plate>…</p>
-      <div class="body">
-        <p class="figure"><span class="value" data-value>…</span><span class="unit">%</span><span class="of" data-of>of /</span></p>
-        <figure class="strip">
-          <figcaption class="strip-cap"><span data-cap>last five minutes</span><span data-scale>0–100 %</span></figcaption>
-          <svg class="plot" data-plot role="img" aria-label="Disk use on the root filesystem over the last five minutes"></svg>
-        </figure>
-        <p class="note" data-note>Waiting for the first sample.</p>
+      <div class="pass-cell">
+        <dt>Host uptime</dt>
+        <dd id="host-uptime">…</dd>
       </div>
-    </section>
-
-    <section class="entry thin" id="entry-uptime" data-key="uptime">
-      <h2 class="name">Uptime</h2>
-      <p class="plate" data-plate>Since boot</p>
-      <div class="body">
-        <p class="figure"><span class="value" data-value>…</span></p>
-        <p class="note" data-note>The machine has not restarted since this reading began.</p>
+      <div class="pass-cell">
+        <dt>Load avg</dt>
+        <dd id="host-load">…</dd>
       </div>
-    </section>
+    </dl>
 
-    <section class="entry thin" id="entry-gateway" data-key="gateway">
-      <h2 class="name">Gateway</h2>
-      <p class="plate" data-plate>…</p>
-      <div class="body">
-        <p class="figure"><span class="value" data-value>…</span></p>
-        <p class="note" data-note>Reading the gateway pid file.</p>
-      </div>
-    </section>
+    <div class="pass-foot">
+      <span id="host-platform">…</span>
+      <span id="provenance">/proc · statfs · gateway.pid</span>
+    </div>
+  </section>
 
-  </main>
+  <section class="board" aria-labelledby="board-heading">
+    <div class="board-head">
+      <h2 id="board-heading">Live metrics</h2>
+      <span class="board-window" id="window-meta">5m window · 5s step</span>
+    </div>
 
-</div>
+    <div class="board-cols" aria-hidden="true">
+      <span>Metric</span>
+      <span class="col-num">Now</span>
+      <span>5m trend</span>
+      <span class="col-status">Status</span>
+    </div>
 
-<footer class="colophon">
-  <span id="stamp">Last reading …</span>
-  <span id="cadence">Recomputed every five seconds</span>
-  <span>Machine time shown in WIB (UTC+7)</span>
-</footer>
+    <div class="metric-list">
+      <article class="metric-row" data-key="cpu" data-state="idle">
+        <div class="metric-id">
+          <h3 class="metric-name">CPU</h3>
+          <p class="metric-detail" data-detail>Waiting for sample…</p>
+        </div>
+        <div class="metric-val">
+          <span class="num" data-value>0</span><span class="unit">%</span>
+        </div>
+        <div class="metric-trend">
+          <svg class="spark" data-plot role="img" aria-label="CPU load over the last five minutes"></svg>
+        </div>
+        <div class="metric-status">
+          <span class="badge" data-badge data-state="idle">IDLE</span>
+        </div>
+      </article>
+
+      <article class="metric-row" data-key="ram" data-state="idle">
+        <div class="metric-id">
+          <h3 class="metric-name">Memory</h3>
+          <p class="metric-detail" data-detail>Waiting for sample…</p>
+        </div>
+        <div class="metric-val">
+          <span class="num" data-value>0</span><span class="unit">%</span>
+        </div>
+        <div class="metric-trend">
+          <svg class="spark" data-plot role="img" aria-label="Memory usage over the last five minutes"></svg>
+        </div>
+        <div class="metric-status">
+          <span class="badge" data-badge data-state="idle">IDLE</span>
+        </div>
+      </article>
+
+      <article class="metric-row" data-key="swap" data-state="idle">
+        <div class="metric-id">
+          <h3 class="metric-name">Swap</h3>
+          <p class="metric-detail" data-detail>Waiting for sample…</p>
+        </div>
+        <div class="metric-val">
+          <span class="num" data-value>0</span><span class="unit">%</span>
+        </div>
+        <div class="metric-trend">
+          <svg class="spark" data-plot role="img" aria-label="Swap usage over the last five minutes"></svg>
+        </div>
+        <div class="metric-status">
+          <span class="badge" data-badge data-state="idle">IDLE</span>
+        </div>
+      </article>
+
+      <article class="metric-row" data-key="disk" data-state="idle">
+        <div class="metric-id">
+          <h3 class="metric-name">Disk</h3>
+          <p class="metric-detail" data-detail>Waiting for sample…</p>
+        </div>
+        <div class="metric-val">
+          <span class="num" data-value>0</span><span class="unit">%</span>
+        </div>
+        <div class="metric-trend">
+          <svg class="spark" data-plot role="img" aria-label="Root disk usage over the last five minutes"></svg>
+        </div>
+        <div class="metric-status">
+          <span class="badge" data-badge data-state="idle">IDLE</span>
+        </div>
+      </article>
+    </div>
+  </section>
+
+</main>
 
 <script src="/app.js"></script>
 </body>

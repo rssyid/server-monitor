@@ -1,8 +1,8 @@
 'use strict';
 
 (function () {
-  const el = (sel) => document.querySelector(sel);
-  const entryOf = (key) => document.querySelector(`.entry[data-key="${key}"]`);
+  const byId = (id) => document.getElementById(id);
+  const rowOf = (key) => document.querySelector(`.metric-row[data-key="${key}"]`);
 
   const clock = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
@@ -16,11 +16,11 @@
     ram: 'Memory',
     swap: 'Swap',
     disk: 'Disk',
-    uptime: 'Uptime',
-    gateway: 'Gateway',
   };
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
+  const SPAN_MS = 5 * 60 * 1000;
+  const GAP_MS = 15000;
 
   function fmtBytes(n) {
     if (!Number.isFinite(n) || n <= 0) return '0 B';
@@ -41,17 +41,10 @@
   }
 
   function stateOf(value, limits) {
-    if (limits === null) return { state: 'idle', word: 'Idle' };
-    if (value >= limits.high) return { state: 'high', word: 'High' };
-    if (value >= limits.watch) return { state: 'watch', word: 'Watch' };
-    if (value === 0) return { state: 'idle', word: 'Idle' };
-    return { state: 'ok', word: 'In range' };
-  }
-
-  function setPlate(entry, state, word) {
-    const plate = entry.querySelector('[data-plate]');
-    plate.textContent = word;
-    plate.dataset.state = state;
+    if (value >= limits.high) return { state: 'high', word: 'HIGH' };
+    if (value >= limits.watch) return { state: 'watch', word: 'WATCH' };
+    if (value === 0) return { state: 'idle', word: 'IDLE' };
+    return { state: 'ok', word: 'OK' };
   }
 
   function svgEl(name, attrs) {
@@ -60,61 +53,29 @@
     return node;
   }
 
-  // One shared five-minute axis per entry: the axis rule with minute ticks
-  // under it, the high line dashed above, the trace filling the space between.
-  // The value scale fits the reading, so a quiet metric still shows its shape;
-  // the high line is only drawn when it falls inside that scale.
-  const STRIP = {
-    padTop: 14,
-    gutter: 6,       // room for the minute ticks below the axis rule
-    floor: 2,        // keeps a 0 % reading clear of the axis rule
-    gapMs: 15000,    // a longer pause between samples breaks the trace
-    spanMs: 5 * 60 * 1000,
-  };
-
-  function drawStrip(svg, history, limits, lead) {
+  // Shared 5-minute 0-100% scale anchored to server timestamp (nowTs)
+  // so browser clock drift cannot shift or hide samples.
+  function drawSpark(svg, history, limits, nowTs) {
     while (svg.firstChild) svg.removeChild(svg.firstChild);
     const rect = svg.getBoundingClientRect();
     const width = Math.round(rect.width);
     const height = Math.round(rect.height);
-    if (width < 40 || height < 20) return null;
+    if (width < 40 || height < 24) return;
 
     svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
 
-    const now = Date.now();
-    const t0 = now - STRIP.spanMs;
-    const xOf = (t) => ((t - t0) / STRIP.spanMs) * width;
+    const padTop = 18;
+    const gutter = 5;
+    const axisY = height - gutter + 0.5;
+    const innerH = Math.max(10, axisY - padTop);
+    const t0 = nowTs - SPAN_MS;
+    const xOf = (t) => Math.min(width, Math.max(0, ((t - t0) / SPAN_MS) * width));
+    const yOf = (v) => axisY - 2 - (Math.max(0, Math.min(100, v)) / 100) * (innerH - 2);
 
-    const points = (history || [])
-      .filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v) && p.t >= t0)
-      .sort((a, b) => a.t - b.t);
-
-    const high = limits ? limits.high : 100;
-    // Every strip shares one 0-100 scale, so a low reading reads as low.
-    const top = 100;
-
-    const axisY = height - STRIP.gutter + 0.5;
-    const innerH = Math.max(8, axisY - STRIP.padTop);
-    const yOf = (v) => axisY - STRIP.floor
-      - (Math.max(0, Math.min(top, v)) / top) * (innerH - STRIP.floor);
-
-    const runs = [];
-    let run = [];
-    for (const p of points) {
-      if (run.length && p.t - run[run.length - 1].t > STRIP.gapMs) {
-        runs.push(run);
-        run = [];
-      }
-      run.push(p);
-    }
-    if (run.length) runs.push(run);
-
-    // minute ticks hang below the axis rule, never through the trace
     for (let i = 0; i <= 5; i += 1) {
       const x = Math.min(width - 0.5, Math.max(0.5, (i / 5) * width));
       svg.appendChild(svgEl('line', {
-        x1: x.toFixed(1), x2: x.toFixed(1), y1: axisY.toFixed(1), y2: height,
-        class: 'tick',
+        x1: x.toFixed(1), x2: x.toFixed(1), y1: axisY.toFixed(1), y2: height, class: 'tick',
       }));
     }
 
@@ -122,63 +83,81 @@
       x1: 0, x2: width, y1: axisY.toFixed(1), y2: axisY.toFixed(1), class: 'axis',
     }));
 
-    const half = yOf(top / 2);
+    const halfY = yOf(50);
     svg.appendChild(svgEl('line', {
-      x1: 0, x2: width, y1: half.toFixed(1), y2: half.toFixed(1), class: 'grid-rule',
+      x1: 0, x2: width, y1: halfY.toFixed(1), y2: halfY.toFixed(1), class: 'grid-rule',
     }));
 
-    if (limits) {
-      const y = yOf(high);
-      svg.appendChild(svgEl('line', { x1: 0, x2: width, y1: y, y2: y, class: 'threshold' }));
-      const label = svgEl('text', { x: 0, y: Math.max(9, y - 4).toFixed(1) });
-      label.textContent = `HIGH ${high}%`;
-      svg.appendChild(label);
-    }
+    const highY = yOf(limits.high);
+    svg.appendChild(svgEl('line', {
+      x1: 0, x2: width, y1: highY.toFixed(1), y2: highY.toFixed(1), class: 'threshold',
+    }));
+    const limitLabel = svgEl('text', { x: 0, y: Math.max(11, highY - 5).toFixed(1) });
+    limitLabel.textContent = `HIGH ${limits.high}%`;
+    svg.appendChild(limitLabel);
 
-    if (points.length === 0) return top;
+    const points = (history || [])
+      .filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v) && p.t >= t0)
+      .sort((a, b) => a.t - b.t);
+    if (!points.length) return;
+
+    const runs = [];
+    let run = [];
+    for (const p of points) {
+      if (run.length && p.t - run[run.length - 1].t > GAP_MS) {
+        runs.push(run);
+        run = [];
+      }
+      run.push(p);
+    }
+    if (run.length) runs.push(run);
 
     for (const seg of runs) {
-      const coords = seg.map((p) => [
-        Math.min(width, Math.max(0, xOf(p.t))),
-        yOf(p.v),
-      ]);
-      if (coords.length === 1) {
+      if (seg.length === 1) {
         svg.appendChild(svgEl('circle', {
-          cx: coords[0][0].toFixed(1), cy: coords[0][1].toFixed(1), r: 1.6, class: 'head',
+          cx: xOf(seg[0].t).toFixed(1), cy: yOf(seg[0].v).toFixed(1), r: 1.8, class: 'head',
         }));
         continue;
       }
-      const line = coords
-        .map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`)
+      const d = seg
+        .map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.t).toFixed(1)},${yOf(p.v).toFixed(1)}`)
         .join(' ');
-      svg.appendChild(svgEl('path', { d: line, class: 'reading-line', fill: 'none' }));
+      svg.appendChild(svgEl('path', { d, class: 'reading-line' }));
     }
 
     const last = points[points.length - 1];
     svg.appendChild(svgEl('rect', {
       x: Math.min(width - 4, Math.max(0, xOf(last.t) - 2)).toFixed(1),
-      y: Math.min(axisY - 4, Math.max(STRIP.padTop - 2, yOf(last.v) - 2)).toFixed(1),
+      y: Math.min(axisY - 4, Math.max(padTop - 2, yOf(last.v) - 2)).toFixed(1),
       width: 4, height: 4, class: 'head',
     }));
 
-    if (limits) {
-      const crossing = points.find((p) => p.v >= high);
-      if (crossing) {
-        const x = Math.min(width - 0.5, Math.max(0.5, xOf(crossing.t)));
-        svg.appendChild(svgEl('line', {
-          x1: x.toFixed(1), x2: x.toFixed(1), y1: STRIP.padTop - 2, y2: height, class: 'onset',
-        }));
-        const mark = svgEl('text', { x: Math.min(x + 4, width - 34).toFixed(1), y: 9 });
-        mark.textContent = shortClock.format(new Date(crossing.t));
-        svg.appendChild(mark);
-      }
+    const crossing = points.find((p) => p.v >= limits.high);
+    if (crossing) {
+      const cx = Math.min(width - 0.5, Math.max(0.5, xOf(crossing.t)));
+      svg.appendChild(svgEl('line', {
+        x1: cx.toFixed(1), x2: cx.toFixed(1), y1: padTop - 2, y2: height, class: 'onset',
+      }));
+      const markX = cx < 68 ? Math.min(width - 38, Math.max(cx + 4, 68)) : Math.min(cx + 4, Math.max(0, width - 38));
+      const mark = svgEl('text', {
+        x: markX.toFixed(1),
+        y: Math.max(11, highY - 5).toFixed(1),
+      });
+      mark.textContent = shortClock.format(new Date(crossing.t));
+      svg.appendChild(mark);
     }
-
-    return top;
   }
 
+  function setVerdict(text, state) {
+    const verdict = byId('verdict');
+    if (verdict.textContent !== text) verdict.textContent = text;
+    verdict.dataset.state = state;
+  }
+
+  const STATE_RANK = { idle: 0, ok: 1, watch: 2, high: 3 };
+
   function render(data) {
-    const metal = ['cpu', 'ram', 'swap', 'disk'];
+    const nowTs = Number.isFinite(data.ts) ? data.ts : Date.now();
     const metrics = {
       cpu: { value: data.cpu.value, limits: data.thresholds.cpu },
       ram: { value: data.ram.percent, limits: data.thresholds.ram },
@@ -186,123 +165,92 @@
       disk: { value: data.disk.percent, limits: data.thresholds.disk },
     };
 
-    // severity decides which entry gets the full apparatus
+    const keys = ['cpu', 'ram', 'swap', 'disk'];
     let worst = null;
-    for (const key of metal) {
+    for (const key of keys) {
       const { value, limits } = metrics[key];
+      const st = stateOf(value, limits);
+      const row = rowOf(key);
+      row.dataset.state = st.state;
+      row.querySelector('[data-value]').textContent = String(value);
+
+      const badge = row.querySelector('[data-badge]');
+      badge.textContent = st.word;
+      badge.dataset.state = st.state;
+
+      drawSpark(row.querySelector('[data-plot]'), data[key].history, limits, nowTs);
+
+      const rank = STATE_RANK[st.state];
       const ratio = value / limits.high;
-      if (!worst || ratio > worst.ratio) worst = { key, ratio };
-    }
-    for (const key of metal) {
-      entryOf(key).classList.toggle('lead', key === worst.key);
-    }
-
-    for (const key of metal) {
-      const entry = entryOf(key);
-      const { value, limits } = metrics[key];
-      const { state, word } = stateOf(value, limits);
-      entry.querySelector('[data-value]').textContent = String(value);
-      setPlate(entry, state, word);
-      drawStrip(entry.querySelector('[data-plot]'), data[key].history, limits, key === worst.key);
-      entry.querySelector('[data-scale]').textContent = '0\u2013100 %';
+      if (!worst || rank > worst.rank || (rank === worst.rank && ratio > worst.ratio)) {
+        worst = { key, rank, ratio, state: st.state, value, watch: limits.watch, high: limits.high };
+      }
     }
 
-    const cpu = entryOf('cpu');
-    cpu.querySelector('[data-of]').textContent = `${data.cpu.cores} cores`;
-    cpu.querySelector('[data-note]').textContent =
-      `Load average ${data.host.loadavg[0].toFixed(2)} over one minute, ${data.host.loadavg[1].toFixed(2)} over five, across all cores.`;
+    rowOf('cpu').querySelector('[data-detail]').textContent =
+      `${data.cpu.cores} cores · load ${data.host.loadavg.map((n) => n.toFixed(2)).join(' / ')}`;
+    rowOf('ram').querySelector('[data-detail]').textContent =
+      `${fmtBytes(data.ram.used)} / ${fmtBytes(data.ram.total)} · ${fmtBytes(data.ram.free)} available`;
+    rowOf('swap').querySelector('[data-detail]').textContent = data.swap.used === 0
+      ? `0 B / ${fmtBytes(data.swap.total)} used`
+      : `${fmtBytes(data.swap.used)} / ${fmtBytes(data.swap.total)} used · ${fmtBytes(data.swap.free)} free`;
+    rowOf('disk').querySelector('[data-detail]').textContent = data.disk.unavailable
+      ? 'Could not read / filesystem.'
+      : `${fmtBytes(data.disk.used)} / ${fmtBytes(data.disk.total)} on / · ${fmtBytes(data.disk.free)} free`;
 
-    const ram = entryOf('ram');
-    ram.querySelector('[data-of]').textContent = `of ${fmtBytes(data.ram.total)}`;
-    ram.querySelector('[data-note]').textContent =
-      `${fmtBytes(data.ram.used)} committed, ${fmtBytes(data.ram.free)} still free.`;
+    const gw = data.gateway;
+    const gwBadge = byId('gw-badge');
+    const gwUptime = byId('gw-uptime');
+    const gwAlert = byId('gw-alert');
+    const gwAlertDetail = byId('gw-alert-detail');
+    const gwAlertAction = byId('gw-alert-action');
 
-    const swap = entryOf('swap');
-    swap.querySelector('[data-of]').textContent = `of ${fmtBytes(data.swap.total)}`;
-    swap.querySelector('[data-note]').textContent = data.swap.used === 0
-      ? `Nothing swapped out; ${fmtBytes(data.swap.total)} allocated and untouched.`
-      : `${fmtBytes(data.swap.used)} moved to swap, ${fmtBytes(data.swap.free)} of the file free.`;
-
-    const disk = entryOf('disk');
-    disk.querySelector('[data-of]').textContent = `of ${fmtBytes(data.disk.total)}, root`;
-    disk.querySelector('[data-note]').textContent = data.disk.unavailable
-      ? 'The root filesystem could not be read; the figure above is not a reading.'
-      : `${fmtBytes(data.disk.used)} used, ${fmtBytes(data.disk.free)} free on the root filesystem.`;
-
-    const up = entryOf('uptime');
-    up.querySelector('[data-value]').textContent = fmtDuration(data.uptime.seconds);
-    up.querySelector('[data-note]').textContent =
-      `${data.host.hostname} · ${data.host.platform} · no restart since this reading began.`;
-
-    const gw = entryOf('gateway');
-    const gateway = data.gateway;
-    gw.querySelector('[data-value]').textContent = gateway.state === 'running'
-      ? fmtDuration(gateway.processUptimeSec)
-      : gateway.state === 'stopped' ? 'Not running' : 'Unclear';
-    if (gateway.state === 'running') {
-      setPlate(gw, 'ok', 'Running');
-      const parts = [gateway.detail];
-      if (gateway.telegram) parts.push(`Telegram ${gateway.telegram}`);
-      gw.querySelector('[data-note]').textContent =
-        `${parts.join(' · ')}. Read from /proc and the gateway pid file, never from a systemd unit.`;
-    } else if (gateway.state === 'stopped') {
-      setPlate(gw, 'high', 'Stopped');
-      gw.querySelector('[data-note]').textContent =
-        `${gateway.detail}. Start it with "hermes gateway start"; until then the agent cannot answer.`;
+    if (gw.state === 'running') {
+      gwBadge.textContent = 'RUNNING';
+      gwBadge.dataset.state = 'ok';
+      gwUptime.textContent = gw.processUptimeSec !== null ? fmtDuration(gw.processUptimeSec) : 'Running';
+      gwUptime.dataset.state = 'ok';
+      gwAlert.hidden = true;
+    } else if (gw.state === 'stopped') {
+      gwBadge.textContent = 'STOPPED';
+      gwBadge.dataset.state = 'high';
+      gwUptime.textContent = 'Stopped';
+      gwUptime.dataset.state = 'high';
+      gwAlert.hidden = false;
+      gwAlert.dataset.state = 'high';
+      gwAlertDetail.textContent = gw.detail;
+      gwAlertAction.innerHTML = 'Start it with <code>hermes gateway start</code>.';
     } else {
-      setPlate(gw, 'watch', 'Unclear');
-      gw.querySelector('[data-note]').textContent = `${gateway.detail}.`;
+      gwBadge.textContent = 'CHECK';
+      gwBadge.dataset.state = 'watch';
+      gwUptime.textContent = 'Unclear';
+      gwUptime.dataset.state = 'watch';
+      gwAlert.hidden = false;
+      gwAlert.dataset.state = 'watch';
+      gwAlertDetail.textContent = gw.detail;
+      gwAlertAction.textContent = 'Check ~/.hermes/gateway.pid.';
     }
 
-    document.getElementById('machine').textContent = data.host.hostname;
+    byId('gw-pid').textContent = gw.pid !== null ? String(gw.pid) : 'none';
+    byId('gw-telegram').textContent = gw.telegram ? gw.telegram : 'none';
+    byId('host-uptime').textContent = fmtDuration(data.uptime.seconds);
+    byId('host-load').textContent = data.host.loadavg.map((n) => n.toFixed(2)).join(' / ');
+    byId('host-platform').textContent = `${data.host.hostname} · ${data.host.platform}`;
+    byId('hostname').textContent = data.host.hostname;
+    byId('stamp').textContent = `${clock.format(new Date(nowTs))} WIB`;
+    byId('window-meta').textContent = `${Math.round(data.windowSeconds / 60)}m window · ${data.sampleSeconds}s step`;
 
-    const verdict = document.getElementById('verdict');
-    let sentence;
-    if (gateway.state === 'stopped') {
-      sentence = 'The gateway process is not running, so the agent cannot answer until it is started.';
+    if (gw.state === 'stopped') {
+      setVerdict('Gateway is stopped. Run hermes gateway start to bring the agent back.', 'high');
+    } else if (gw.state !== 'running') {
+      setVerdict(`Gateway status unclear: ${gw.detail}.`, 'watch');
+    } else if (worst.state === 'high') {
+      setVerdict(`${LABELS[worst.key]} is high at ${worst.value}% (limit ${worst.high}%).`, 'high');
+    } else if (worst.state === 'watch') {
+      setVerdict(`${LABELS[worst.key]} is elevated at ${worst.value}% (watch ${worst.watch}%, high ${worst.high}%).`, 'watch');
     } else {
-      const { value, limits } = metrics[worst.key];
-      const { state } = stateOf(value, limits);
-      sentence = state === 'ok' || state === 'idle'
-        ? 'Every measure sits inside range. Nothing needs attention.'
-        : `${LABELS[worst.key]} is the entry to watch: ${value}% against a high line of ${limits.high}%.`;
+      setVerdict('All systems normal.', 'ok');
     }
-    if (verdict.textContent !== sentence) verdict.textContent = sentence;
-
-    document.getElementById('stamp').textContent = `Last reading ${clock.format(new Date(data.ts))} WIB`;
-    document.getElementById('provenance').textContent =
-      `Sources: /proc/meminfo, /proc/stat, statfs on /, gateway.pid · one sample every ${data.sampleSeconds} s`;
-    document.getElementById('cadence').textContent =
-      `Window ${Math.round(data.windowSeconds / 60)} minutes, ${data.sampleSeconds} s per sample`;
-
-    document.getElementById('index').querySelectorAll('li').forEach((li) => {
-      const key = li.dataset.key;
-      const state = key === 'gateway'
-        ? (gateway.state === 'running' ? 'ok' : gateway.state === 'stopped' ? 'high' : 'watch')
-        : key === 'uptime' ? 'ok' : stateOf(metrics[key].value, metrics[key].limits).state;
-      li.dataset.state = state;
-    });
-
-    markInView();
-  }
-
-  // Guide words: the head rule names the first and last entry you can currently
-  // reach without scrolling, the way a lexicon prints its running heads.
-  function markInView() {
-    const entries = Array.from(document.querySelectorAll('.sheet .entry'));
-    const visible = entries.filter((entry) => {
-      const r = entry.getBoundingClientRect();
-      return r.bottom > 0 && r.top < window.innerHeight;
-    });
-    const first = visible[0] || entries[0];
-    const last = visible[visible.length - 1] || entries[entries.length - 1];
-    document.getElementById('guide-first').textContent = LABELS[first.dataset.key] || '';
-    document.getElementById('guide-last').textContent = LABELS[last.dataset.key] || '';
-
-    const keys = new Set(visible.map((e) => e.dataset.key));
-    document.getElementById('index').querySelectorAll('li').forEach((li) => {
-      li.dataset.inview = keys.has(li.dataset.key) ? 'true' : 'false';
-    });
   }
 
   let latest = null;
@@ -311,14 +259,12 @@
 
   async function poll() {
     try {
-      const response = await fetch('/api/stats', { cache: 'no-store' });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      latest = await response.json();
+      const res = await fetch('/api/stats', { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      latest = await res.json();
       render(latest);
-    } catch (error) {
-      const verdict = document.getElementById('verdict');
-      const message = 'The reading stopped: the page cannot reach /api/stats. It keeps retrying every five seconds.';
-      if (verdict.textContent !== message) verdict.textContent = message;
+    } catch {
+      setVerdict('Cannot reach /api/stats. Retrying every 5s.', 'high');
     }
   }
 
@@ -327,14 +273,13 @@
     timer = setInterval(poll, 5000);
   }
 
-  window.addEventListener('scroll', markInView, { passive: true });
   window.addEventListener('resize', () => {
     clearTimeout(resizing);
     resizing = setTimeout(() => {
       if (latest) render(latest);
-      markInView();
     }, 150);
   });
+
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) clearInterval(timer);
     else { poll(); schedule(); }
