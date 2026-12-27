@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Server Monitor</title>
 <meta name="description" content="Live CPU, memory, swap, disk, uptime, and Hermes gateway status.">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='2' fill='%2314181d'/%3E%3Crect x='3' y='4' width='10' height='2' fill='%23f1f5f9'/%3E%3Crect x='3' y='8' width='6' height='2' fill='%239aa8b8'/%3E%3Crect x='3' y='11' width='8' height='1.5' fill='%239aa8b8'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap">
@@ -21,139 +22,728 @@
         <h1 class="brand">Server Monitor</h1>
         <span class="host" id="hostname">loading</span>
       </div>
-      <span class="stamp" id="stamp">Updating…</span>
+      <div class="topbar-actions">
+        <span class="stamp" id="stamp">Updating…</span>
+        <button type="button" class="btn btn-shell btn-sm" id="signin-btn">Sign in</button>
+        <div class="auth-user-bar" id="auth-user-bar" hidden>
+          <span class="auth-user" id="auth-username">admin</span>
+          <button type="button" class="btn btn-shell btn-sm" id="signout-btn">Sign out</button>
+        </div>
+      </div>
     </div>
     <p class="verdict" id="verdict" aria-live="polite" data-state="idle">Loading stats…</p>
+
+    <nav class="top-nav" id="top-nav" aria-label="Command Center" hidden>
+      <button type="button" class="nav-tab" data-tab="overview" aria-current="page">Overview</button>
+      <button type="button" class="nav-tab" data-tab="apps">Apps</button>
+      <button type="button" class="nav-tab" data-tab="hermes">Hermes</button>
+      <button type="button" class="nav-tab" data-tab="configs">Configs</button>
+      <button type="button" class="nav-tab" data-tab="network">Network</button>
+      <button type="button" class="nav-tab" data-tab="audit">Audit</button>
+    </nav>
   </div>
 </header>
 
-<main class="layout" id="main">
+<div class="advisory-bar" id="http-advisory" role="status" hidden>
+  <div class="advisory-inner">
+    <p>Connected over plain HTTP. Put port 3001 behind Caddy HTTPS before editing production secrets over the public internet.</p>
+    <button type="button" class="btn btn-sm" id="http-advisory-dismiss">Dismiss</button>
+  </div>
+</div>
 
-  <section class="pass" aria-labelledby="pass-heading">
-    <div class="pass-head">
-      <div class="pass-title-row">
-        <h2 id="pass-heading">Gateway</h2>
-        <span class="badge" id="gw-badge" data-state="idle">CHECK</span>
-      </div>
-      <p class="pass-primary" id="gw-uptime">Checking…</p>
-    </div>
+<div class="cc-banner" id="cc-banner" role="alert" hidden>
+  <div class="cc-banner-inner">
+    <span id="cc-banner-text"></span>
+    <button type="button" class="btn btn-sm" id="cc-banner-close">Close</button>
+  </div>
+</div>
 
-    <div class="pass-alert" id="gw-alert" role="alert" hidden>
-      <p class="alert-detail" id="gw-alert-detail"></p>
-      <p class="alert-action" id="gw-alert-action"></p>
-    </div>
+<!-- ── Overview (Public Gate Board + authenticated extensions) ─────────── -->
+<div class="cc-view" id="view-overview">
+  <main class="layout" id="main">
 
-    <dl class="pass-grid">
-      <div class="pass-cell">
-        <dt>Telegram</dt>
-        <dd id="gw-telegram" data-state="idle">none</dd>
+    <section class="pass" aria-labelledby="pass-heading">
+      <div class="pass-head">
+        <div class="pass-title-row">
+          <h2 id="pass-heading">Gateway</h2>
+          <div class="pass-head-actions">
+            <button type="button" class="btn btn-sm" id="gw-quick-restart" hidden>Restart</button>
+            <span class="badge" id="gw-badge" data-state="idle">CHECK</span>
+          </div>
+        </div>
+        <p class="pass-primary" id="gw-uptime">Checking…</p>
       </div>
-      <div class="pass-cell">
-        <dt>WhatsApp</dt>
-        <dd id="gw-whatsapp" data-state="idle">none</dd>
+
+      <div class="pass-alert" id="gw-alert" role="alert" hidden>
+        <p class="alert-detail" id="gw-alert-detail"></p>
+        <p class="alert-action" id="gw-alert-action"></p>
       </div>
-      <div class="pass-cell">
-        <dt>PID</dt>
-        <dd id="gw-pid">none</dd>
+
+      <dl class="pass-grid">
+        <div class="pass-cell">
+          <dt>Telegram</dt>
+          <dd id="gw-telegram" data-state="idle">none</dd>
+        </div>
+        <div class="pass-cell">
+          <dt>WhatsApp</dt>
+          <dd id="gw-whatsapp" data-state="idle">none</dd>
+        </div>
+        <div class="pass-cell">
+          <dt>PID</dt>
+          <dd id="gw-pid">none</dd>
+        </div>
+        <div class="pass-cell">
+          <dt>Host uptime</dt>
+          <dd id="host-uptime">…</dd>
+        </div>
+        <div class="pass-cell pass-cell-wide">
+          <dt>Load avg</dt>
+          <dd id="host-load">…</dd>
+        </div>
+      </dl>
+
+      <div class="pass-foot">
+        <span id="host-platform">…</span>
+        <span id="provenance">/proc · statfs · gateway.pid</span>
       </div>
-      <div class="pass-cell">
-        <dt>Host uptime</dt>
-        <dd id="host-uptime">…</dd>
+    </section>
+
+    <section class="board" aria-labelledby="board-heading">
+      <div class="board-head">
+        <h2 id="board-heading">Live metrics</h2>
+        <div class="board-head-right">
+          <div class="range-group" id="range-switcher" role="group" aria-label="Metric time range" hidden>
+            <button type="button" class="range-btn" data-range="5m" aria-pressed="true">5m</button>
+            <button type="button" class="range-btn" data-range="1h" aria-pressed="false">1h</button>
+            <button type="button" class="range-btn" data-range="24h" aria-pressed="false">24h</button>
+            <button type="button" class="range-btn" data-range="7d" aria-pressed="false">7d</button>
+          </div>
+          <span class="board-window" id="window-meta">5m window · 5s step</span>
+        </div>
       </div>
-      <div class="pass-cell pass-cell-wide">
-        <dt>Load avg</dt>
-        <dd id="host-load">…</dd>
+
+      <div class="board-cols" aria-hidden="true">
+        <span>Metric</span>
+        <span class="col-num">Now</span>
+        <span id="board-trend-col">5m trend</span>
+        <span class="col-status">Status</span>
+      </div>
+
+      <div class="metric-list">
+        <article class="metric-row" data-key="cpu" data-state="idle">
+          <div class="metric-id">
+            <h3 class="metric-name">CPU</h3>
+            <p class="metric-detail" data-detail>Waiting for sample…</p>
+          </div>
+          <div class="metric-val">
+            <span class="num" data-value>0</span><span class="unit">%</span>
+          </div>
+          <div class="metric-trend">
+            <svg class="spark" data-plot role="img" aria-label="CPU load trend"></svg>
+          </div>
+          <div class="metric-status">
+            <span class="badge" data-badge data-state="idle">IDLE</span>
+          </div>
+        </article>
+
+        <article class="metric-row" data-key="ram" data-state="idle">
+          <div class="metric-id">
+            <h3 class="metric-name">Memory</h3>
+            <p class="metric-detail" data-detail>Waiting for sample…</p>
+          </div>
+          <div class="metric-val">
+            <span class="num" data-value>0</span><span class="unit">%</span>
+          </div>
+          <div class="metric-trend">
+            <svg class="spark" data-plot role="img" aria-label="Memory usage trend"></svg>
+          </div>
+          <div class="metric-status">
+            <span class="badge" data-badge data-state="idle">IDLE</span>
+          </div>
+        </article>
+
+        <article class="metric-row" data-key="swap" data-state="idle">
+          <div class="metric-id">
+            <h3 class="metric-name">Swap</h3>
+            <p class="metric-detail" data-detail>Waiting for sample…</p>
+          </div>
+          <div class="metric-val">
+            <span class="num" data-value>0</span><span class="unit">%</span>
+          </div>
+          <div class="metric-trend">
+            <svg class="spark" data-plot role="img" aria-label="Swap usage trend"></svg>
+          </div>
+          <div class="metric-status">
+            <span class="badge" data-badge data-state="idle">IDLE</span>
+          </div>
+        </article>
+
+        <article class="metric-row" data-key="disk" data-state="idle">
+          <div class="metric-id">
+            <h3 class="metric-name">Disk</h3>
+            <p class="metric-detail" data-detail>Waiting for sample…</p>
+          </div>
+          <div class="metric-val">
+            <span class="num" data-value>0</span><span class="unit">%</span>
+          </div>
+          <div class="metric-trend">
+            <svg class="spark" data-plot role="img" aria-label="Root disk usage trend"></svg>
+          </div>
+          <div class="metric-status">
+            <span class="badge" data-badge data-state="idle">IDLE</span>
+          </div>
+        </article>
+      </div>
+    </section>
+
+  </main>
+
+  <section class="cc-container" id="overview-strip-wrap" aria-label="Command Center summary" hidden>
+    <dl class="summary-strip">
+      <div class="summary-cell">
+        <dt>Managed apps</dt>
+        <dd id="ov-apps">…</dd>
+      </div>
+      <div class="summary-cell">
+        <dt>PM2 online</dt>
+        <dd id="ov-pm2">…</dd>
+      </div>
+      <div class="summary-cell">
+        <dt>Network RX / TX</dt>
+        <dd id="ov-net">…</dd>
+      </div>
+      <div class="summary-cell">
+        <dt>Caddy routes</dt>
+        <dd id="ov-caddy">…</dd>
       </div>
     </dl>
+  </section>
+</div>
 
-    <div class="pass-foot">
-      <span id="host-platform">…</span>
-      <span id="provenance">/proc · statfs · gateway.pid</span>
+<!-- ── Apps & Deploy View ──────────────────────────────────────────────── -->
+<section class="cc-view cc-container" id="view-apps" aria-labelledby="apps-heading" hidden>
+  <div class="view-head">
+    <div>
+      <h2 id="apps-heading" class="view-title">Apps &amp; Deploy</h2>
+      <p class="view-sub">Manage PM2 (Node.js &amp; Python) services, link git repositories, and deploy with live logs.</p>
+    </div>
+    <div class="view-actions">
+      <button type="button" class="btn" id="apps-refresh-btn">Refresh</button>
+      <button type="button" class="btn btn-primary" id="apps-add-btn">Add app</button>
+    </div>
+  </div>
+
+  <!-- Inline Add/Edit App Workspace -->
+  <section class="panel inline-workspace" id="app-form-panel" aria-labelledby="app-form-title" hidden>
+    <div class="panel-head">
+      <h3 id="app-form-title">Add managed app</h3>
+      <button type="button" class="btn btn-sm" id="app-form-cancel">Cancel</button>
+    </div>
+    <form id="app-form" class="panel-body">
+      <input type="hidden" id="af-id">
+      <div class="form-grid">
+        <div class="field">
+          <label for="af-name">App name</label>
+          <input id="af-name" type="text" required maxlength="80" placeholder="my-web-app">
+        </div>
+        <div class="field">
+          <label for="af-runtime">Runtime</label>
+          <select id="af-runtime">
+            <option value="node">Node.js</option>
+            <option value="python">Python</option>
+            <option value="other">Other</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="af-restart-type">Restart target</label>
+          <select id="af-restart-type">
+            <option value="pm2">PM2 process</option>
+            <option value="hermes">Hermes gateway</option>
+            <option value="caddy">Caddy reload</option>
+            <option value="custom">Custom command</option>
+            <option value="none">None (static)</option>
+          </select>
+        </div>
+        <div class="field" id="af-pm2-field">
+          <label for="af-pm2">PM2 process name</label>
+          <input id="af-pm2" type="text" placeholder="my-web-app">
+        </div>
+        <div class="field field-wide">
+          <label for="af-repo">Git repository path on VPS</label>
+          <input id="af-repo" type="text" placeholder="/home/ubuntu/apps/my-web-app">
+        </div>
+        <div class="field">
+          <label for="af-branch">Branch</label>
+          <input id="af-branch" type="text" value="main" placeholder="main">
+        </div>
+        <div class="field">
+          <label for="af-domain">Caddy domain (optional)</label>
+          <input id="af-domain" type="text" placeholder="app.example.com">
+        </div>
+        <div class="field field-wide">
+          <label for="af-build">Build / install command (optional)</label>
+          <input id="af-build" type="text" placeholder="npm ci && npm run build">
+        </div>
+        <div class="field field-wide" id="af-custom-cmd-field" hidden>
+          <label for="af-restart-cmd">Custom restart command</label>
+          <input id="af-restart-cmd" type="text" placeholder="sudo systemctl restart my-app">
+        </div>
+        <div class="field">
+          <label for="af-health">Health URL (optional)</label>
+          <input id="af-health" type="url" placeholder="http://127.0.0.1:3000/health">
+        </div>
+        <div class="field">
+          <label for="af-env">.env path (optional, allowlisted editor)</label>
+          <input id="af-env" type="text" placeholder="/home/ubuntu/apps/my-web-app/.env">
+        </div>
+      </div>
+      <div class="form-error" id="af-error" role="alert" hidden></div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-danger" id="af-delete-btn" hidden>Delete app</button>
+        <div class="form-actions-right">
+          <button type="button" class="btn" id="af-cancel-btn">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="af-save-btn">Save app</button>
+        </div>
+      </div>
+    </form>
+  </section>
+
+  <!-- Inline Live Deploy / Log Console -->
+  <section class="panel console-panel" id="apps-console" aria-labelledby="apps-console-title" hidden>
+    <div class="console-head">
+      <div class="console-title-group">
+        <h3 id="apps-console-title">Console</h3>
+        <span class="badge" id="apps-console-badge" data-state="idle">READY</span>
+      </div>
+      <div class="console-actions">
+        <button type="button" class="btn btn-shell btn-sm" id="apps-console-copy">Copy</button>
+        <button type="button" class="btn btn-shell btn-sm" id="apps-console-close">Close</button>
+      </div>
+    </div>
+    <pre class="log-view" id="apps-console-output" tabindex="0"></pre>
+  </section>
+
+  <!-- Managed Apps Board -->
+  <section class="panel" aria-labelledby="managed-apps-heading">
+    <div class="panel-head">
+      <h3 id="managed-apps-heading">Managed apps</h3>
+      <span class="meta-text" id="managed-apps-meta">0 registered</span>
+    </div>
+    <div class="op-cols op-cols-apps" aria-hidden="true">
+      <span>Service</span>
+      <span>Git / route</span>
+      <span>Status</span>
+      <span class="col-right">Actions</span>
+    </div>
+    <div id="managed-apps-list" class="op-list"></div>
+  </section>
+
+  <!-- Discovered Unlinked PM2 & Caddy Services -->
+  <section class="panel" aria-labelledby="discovered-heading">
+    <div class="panel-head">
+      <h3 id="discovered-heading">Discovered on VPS (unlinked)</h3>
+      <span class="meta-text" id="discovered-meta">PM2 &amp; Caddy scan</span>
+    </div>
+    <div id="discovered-notice" class="panel-note" hidden></div>
+    <div id="discovered-list" class="op-list"></div>
+  </section>
+</section>
+
+<!-- ── Hermes Gateway View ─────────────────────────────────────────────── -->
+<section class="cc-view cc-container" id="view-hermes" aria-labelledby="hermes-heading" hidden>
+  <div class="view-head">
+    <div>
+      <h2 id="hermes-heading" class="view-title">Hermes Gateway</h2>
+      <p class="view-sub">CLI-managed agent process verified via <code>gateway.pid</code> and <code>/proc/&lt;pid&gt;</code>.</p>
+    </div>
+    <div class="view-actions">
+      <button type="button" class="btn" id="hermes-edit-env">Edit .env</button>
+      <button type="button" class="btn" id="hermes-edit-cfg">Edit config.yaml</button>
+    </div>
+  </div>
+
+  <div class="hermes-layout">
+    <section class="pass" aria-labelledby="hm-pass-heading">
+      <div class="pass-head">
+        <div class="pass-title-row">
+          <h3 id="hm-pass-heading">Gateway process</h3>
+          <span class="badge" id="hm-badge" data-state="idle">CHECK</span>
+        </div>
+        <p class="pass-primary" id="hm-uptime">Checking…</p>
+      </div>
+      <div class="pass-alert" id="hm-alert" role="alert" hidden>
+        <p class="alert-detail" id="hm-alert-detail"></p>
+      </div>
+      <dl class="pass-grid">
+        <div class="pass-cell">
+          <dt>Telegram</dt>
+          <dd id="hm-telegram" data-state="idle">none</dd>
+        </div>
+        <div class="pass-cell">
+          <dt>WhatsApp</dt>
+          <dd id="hm-whatsapp" data-state="idle">none</dd>
+        </div>
+        <div class="pass-cell">
+          <dt>PID</dt>
+          <dd id="hm-pid">none</dd>
+        </div>
+        <div class="pass-cell">
+          <dt>Version</dt>
+          <dd id="hm-version">unknown</dd>
+        </div>
+        <div class="pass-cell pass-cell-wide">
+          <dt>Binary</dt>
+          <dd id="hm-bin" class="mono-sm">…</dd>
+        </div>
+        <div class="pass-cell pass-cell-wide">
+          <dt>HERMES_HOME</dt>
+          <dd id="hm-home" class="mono-sm">…</dd>
+        </div>
+      </dl>
+      <div class="pass-actions">
+        <button type="button" class="btn btn-primary" id="hm-start-btn">Start</button>
+        <button type="button" class="btn" id="hm-restart-btn">Restart</button>
+        <button type="button" class="btn btn-danger" id="hm-stop-btn">Stop</button>
+      </div>
+      <pre class="log-view log-view-sm" id="hm-action-output" hidden></pre>
+    </section>
+
+    <section class="panel" aria-labelledby="hm-logs-heading">
+      <div class="panel-head">
+        <h3 id="hm-logs-heading">Gateway logs</h3>
+        <div class="panel-head-controls">
+          <select id="hm-log-select" aria-label="Select Hermes log file"></select>
+          <label class="check-inline">
+            <input type="checkbox" id="hm-log-auto">
+            <span>Auto 5s</span>
+          </label>
+          <button type="button" class="btn btn-sm" id="hm-log-refresh">Refresh</button>
+        </div>
+      </div>
+      <div class="panel-note" id="hm-log-meta">Select a log file or configure HERMES_LOG_PATH in Audit &gt; Settings.</div>
+      <pre class="log-view log-view-tall" id="hm-log-output" tabindex="0">Loading logs…</pre>
+    </section>
+  </div>
+</section>
+
+<!-- ── Allowlisted Config Editor View ──────────────────────────────────── -->
+<section class="cc-view cc-container" id="view-configs" aria-labelledby="configs-heading" hidden>
+  <div class="view-head">
+    <div>
+      <h2 id="configs-heading" class="view-title">Configs</h2>
+      <p class="view-sub">Strict allowlist editor with secret masking, automatic <code>.bak</code> snapshots, and Caddy validation.</p>
+    </div>
+  </div>
+
+  <div class="config-split">
+    <aside class="panel config-sidebar" aria-label="Allowlisted config files">
+      <div class="panel-head">
+        <h3>Allowed files</h3>
+        <button type="button" class="btn btn-sm" id="cfg-list-refresh">Refresh</button>
+      </div>
+      <div id="cfg-list" class="cfg-list"></div>
+    </aside>
+
+    <section class="panel config-editor" aria-labelledby="cfg-editor-title">
+      <div class="panel-head">
+        <div class="cfg-title-block">
+          <h3 id="cfg-editor-title">Select a config file</h3>
+          <p class="mono-sm meta-text" id="cfg-editor-path"></p>
+        </div>
+        <div class="panel-head-controls" id="cfg-editor-badges">
+          <span class="badge" id="cfg-writable-badge" data-state="idle" hidden>READ</span>
+        </div>
+      </div>
+
+      <div class="cfg-toolbar" id="cfg-toolbar" hidden>
+        <div class="toolbar-left">
+          <div class="range-group" id="cfg-mode-group" role="group" aria-label="Editor mode" hidden>
+            <button type="button" class="range-btn" data-cfg-mode="kv" aria-pressed="true">Key / Value</button>
+            <button type="button" class="range-btn" data-cfg-mode="raw" aria-pressed="false">Raw</button>
+          </div>
+          <label class="check-inline" id="cfg-reveal-wrap" hidden>
+            <input type="checkbox" id="cfg-reveal-secrets">
+            <span>Reveal secrets</span>
+          </label>
+        </div>
+        <div class="toolbar-right">
+          <button type="button" class="btn btn-sm" id="cfg-reload-disk">Reload</button>
+          <button type="button" class="btn btn-sm" id="cfg-validate-caddy" hidden>Validate Caddy</button>
+          <button type="button" class="btn btn-sm btn-primary" id="cfg-save">Save</button>
+          <button type="button" class="btn btn-sm btn-primary" id="cfg-save-reload" hidden>Save &amp; Reload Caddy</button>
+        </div>
+      </div>
+
+      <div class="panel-note" id="cfg-status" role="status" hidden></div>
+
+      <div class="panel-body" id="cfg-empty">
+        <p class="empty-msg">Choose a file from the allowlist on the left to inspect or edit it safely.</p>
+      </div>
+
+      <div class="panel-body" id="cfg-kv-panel" hidden>
+        <div id="cfg-kv-rows" class="env-list"></div>
+        <button type="button" class="btn btn-sm" id="cfg-kv-add">Add variable</button>
+      </div>
+
+      <div class="panel-body" id="cfg-raw-panel" hidden>
+        <textarea id="cfg-raw-textarea" class="code-textarea" spellcheck="false" aria-label="Config file contents"></textarea>
+      </div>
+
+      <div class="cfg-backups" id="cfg-backups-wrap" hidden>
+        <div class="panel-subhead">
+          <h4>Snapshots (.bak)</h4>
+          <span class="meta-text" id="cfg-backups-count">0 saved</span>
+        </div>
+        <div id="cfg-backups-list" class="backup-list"></div>
+      </div>
+    </section>
+  </div>
+</section>
+
+<!-- ── Network, SSL & Process Resources View ───────────────────────────── -->
+<section class="cc-view cc-container" id="view-network" aria-labelledby="network-heading" hidden>
+  <div class="view-head">
+    <div>
+      <h2 id="network-heading" class="view-title">Network &amp; SSL</h2>
+      <p class="view-sub">Caddy routes, HTTP reachability, TLS certificate expiry, listening ports, and PM2 usage.</p>
+    </div>
+    <div class="view-actions">
+      <button type="button" class="btn btn-primary" id="net-refresh-btn">Refresh probes</button>
+    </div>
+  </div>
+
+  <section class="panel" aria-labelledby="net-sites-heading">
+    <div class="panel-head">
+      <h3 id="net-sites-heading">Caddy routes &amp; TLS</h3>
+      <span class="meta-text" id="net-caddy-meta">Scanning Caddyfile…</span>
+    </div>
+    <div class="op-cols op-cols-sites" aria-hidden="true">
+      <span>Domain</span>
+      <span>Upstream / root</span>
+      <span class="col-right">HTTP</span>
+      <span class="col-right">SSL expiry</span>
+    </div>
+    <div id="net-sites-list" class="op-list"></div>
+  </section>
+
+  <section class="panel" aria-labelledby="net-io-heading">
+    <div class="panel-head">
+      <h3 id="net-io-heading">Host network I/O</h3>
+      <span class="meta-text" id="net-io-meta">Non-loopback totals</span>
+    </div>
+    <div class="net-io-body">
+      <div class="net-io-figures">
+        <div>
+          <span class="meta-label">RX rate</span>
+          <strong class="mono-lg" id="net-rx-rate">0 B/s</strong>
+          <span class="meta-text" id="net-rx-total">total 0 B</span>
+        </div>
+        <div>
+          <span class="meta-label">TX rate</span>
+          <strong class="mono-lg" id="net-tx-rate">0 B/s</strong>
+          <span class="meta-text" id="net-tx-total">total 0 B</span>
+        </div>
+      </div>
+      <svg class="spark spark-net" id="net-io-spark" role="img" aria-label="Host network throughput over last 5 minutes"></svg>
     </div>
   </section>
 
-  <section class="board" aria-labelledby="board-heading">
-    <div class="board-head">
-      <h2 id="board-heading">Live metrics</h2>
-      <span class="board-window" id="window-meta">5m window · 5s step</span>
+  <div class="split-2">
+    <section class="panel" aria-labelledby="net-ports-heading">
+      <div class="panel-head">
+        <h3 id="net-ports-heading">Listening ports</h3>
+        <span class="meta-text" id="net-ports-meta">ss -tulpnH</span>
+      </div>
+      <div id="net-ports-list" class="op-list"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="net-pm2-heading">
+      <div class="panel-head">
+        <h3 id="net-pm2-heading">PM2 processes</h3>
+        <span class="meta-text" id="net-pm2-meta">CPU &amp; RAM</span>
+      </div>
+      <div id="net-pm2-list" class="op-list"></div>
+    </section>
+  </div>
+</section>
+
+<!-- ── Audit, Deploy History & Settings View ───────────────────────────── -->
+<section class="cc-view cc-container" id="view-audit" aria-labelledby="audit-heading" hidden>
+  <div class="view-head">
+    <div>
+      <h2 id="audit-heading" class="view-title">Audit &amp; Settings</h2>
+      <p class="view-sub">Deploy history, operator audit log, alert thresholds, paths, and Telegram notifications.</p>
     </div>
-
-    <div class="board-cols" aria-hidden="true">
-      <span>Metric</span>
-      <span class="col-num">Now</span>
-      <span>5m trend</span>
-      <span class="col-status">Status</span>
+    <div class="view-actions">
+      <button type="button" class="btn" id="audit-refresh-btn">Refresh logs</button>
     </div>
+  </div>
 
-    <div class="metric-list">
-      <article class="metric-row" data-key="cpu" data-state="idle">
-        <div class="metric-id">
-          <h3 class="metric-name">CPU</h3>
-          <p class="metric-detail" data-detail>Waiting for sample…</p>
-        </div>
-        <div class="metric-val">
-          <span class="num" data-value>0</span><span class="unit">%</span>
-        </div>
-        <div class="metric-trend">
-          <svg class="spark" data-plot role="img" aria-label="CPU load over the last five minutes"></svg>
-        </div>
-        <div class="metric-status">
-          <span class="badge" data-badge data-state="idle">IDLE</span>
-        </div>
-      </article>
+  <div class="split-2">
+    <section class="panel" aria-labelledby="deploys-heading">
+      <div class="panel-head">
+        <h3 id="deploys-heading">Recent deploys</h3>
+        <span class="meta-text" id="deploys-meta">Latest 30</span>
+      </div>
+      <div id="deploys-list" class="op-list"></div>
+      <pre class="log-view log-view-sm" id="deploy-saved-log" hidden></pre>
+    </section>
 
-      <article class="metric-row" data-key="ram" data-state="idle">
-        <div class="metric-id">
-          <h3 class="metric-name">Memory</h3>
-          <p class="metric-detail" data-detail>Waiting for sample…</p>
-        </div>
-        <div class="metric-val">
-          <span class="num" data-value>0</span><span class="unit">%</span>
-        </div>
-        <div class="metric-trend">
-          <svg class="spark" data-plot role="img" aria-label="Memory usage over the last five minutes"></svg>
-        </div>
-        <div class="metric-status">
-          <span class="badge" data-badge data-state="idle">IDLE</span>
-        </div>
-      </article>
+    <section class="panel" aria-labelledby="audit-log-heading">
+      <div class="panel-head">
+        <h3 id="audit-log-heading">Operator audit log</h3>
+        <span class="meta-text" id="audit-meta">Latest 60</span>
+      </div>
+      <div id="audit-list" class="op-list"></div>
+    </section>
+  </div>
 
-      <article class="metric-row" data-key="swap" data-state="idle">
-        <div class="metric-id">
-          <h3 class="metric-name">Swap</h3>
-          <p class="metric-detail" data-detail>Waiting for sample…</p>
-        </div>
-        <div class="metric-val">
-          <span class="num" data-value>0</span><span class="unit">%</span>
-        </div>
-        <div class="metric-trend">
-          <svg class="spark" data-plot role="img" aria-label="Swap usage over the last five minutes"></svg>
-        </div>
-        <div class="metric-status">
-          <span class="badge" data-badge data-state="idle">IDLE</span>
-        </div>
-      </article>
-
-      <article class="metric-row" data-key="disk" data-state="idle">
-        <div class="metric-id">
-          <h3 class="metric-name">Disk</h3>
-          <p class="metric-detail" data-detail>Waiting for sample…</p>
-        </div>
-        <div class="metric-val">
-          <span class="num" data-value>0</span><span class="unit">%</span>
-        </div>
-        <div class="metric-trend">
-          <svg class="spark" data-plot role="img" aria-label="Root disk usage over the last five minutes"></svg>
-        </div>
-        <div class="metric-status">
-          <span class="badge" data-badge data-state="idle">IDLE</span>
-        </div>
-      </article>
+  <section class="panel" aria-labelledby="settings-heading">
+    <div class="panel-head">
+      <h3 id="settings-heading">Settings &amp; thresholds</h3>
+      <span class="meta-text" id="settings-status"></span>
     </div>
+    <form id="settings-form" class="panel-body">
+      <h4 class="form-section-title">Metric thresholds (%)</h4>
+      <div class="threshold-grid">
+        <div class="threshold-item">
+          <span class="mono-sm">CPU</span>
+          <label>Watch <input type="number" id="th-cpu-w" min="1" max="99"></label>
+          <label>High <input type="number" id="th-cpu-h" min="2" max="100"></label>
+        </div>
+        <div class="threshold-item">
+          <span class="mono-sm">Memory</span>
+          <label>Watch <input type="number" id="th-ram-w" min="1" max="99"></label>
+          <label>High <input type="number" id="th-ram-h" min="2" max="100"></label>
+        </div>
+        <div class="threshold-item">
+          <span class="mono-sm">Swap</span>
+          <label>Watch <input type="number" id="th-swap-w" min="1" max="99"></label>
+          <label>High <input type="number" id="th-swap-h" min="2" max="100"></label>
+        </div>
+        <div class="threshold-item">
+          <span class="mono-sm">Disk</span>
+          <label>Watch <input type="number" id="th-disk-w" min="1" max="99"></label>
+          <label>High <input type="number" id="th-disk-h" min="2" max="100"></label>
+        </div>
+      </div>
+
+      <h4 class="form-section-title">Hermes &amp; Caddy paths</h4>
+      <div class="form-grid">
+        <div class="field">
+          <label for="st-hm-bin">HERMES_BIN override</label>
+          <input id="st-hm-bin" type="text" placeholder="Auto-detect">
+        </div>
+        <div class="field">
+          <label for="st-hm-home">HERMES_HOME override</label>
+          <input id="st-hm-home" type="text" placeholder="~/.hermes">
+        </div>
+        <div class="field field-wide">
+          <label for="st-hm-log">HERMES_LOG_PATH override</label>
+          <input id="st-hm-log" type="text" placeholder="Auto-scan ~/.hermes/*.log">
+        </div>
+        <div class="field">
+          <label for="st-caddy-bin">CADDY_BIN override</label>
+          <input id="st-caddy-bin" type="text" placeholder="Auto-detect">
+        </div>
+        <div class="field">
+          <label for="st-caddy-file">Caddyfile path</label>
+          <input id="st-caddy-file" type="text" placeholder="/etc/caddy/Caddyfile">
+        </div>
+        <div class="field field-wide">
+          <label class="check-inline">
+            <input type="checkbox" id="st-caddy-sudo">
+            <span>Use passwordless sudo for Caddy write &amp; reload (<code>CADDY_USE_SUDO</code>)</span>
+          </label>
+        </div>
+      </div>
+
+      <h4 class="form-section-title">Extra allowlisted config files</h4>
+      <div id="st-extra-list" class="extra-cfg-list"></div>
+      <div class="extra-add-row">
+        <input id="st-extra-label" type="text" placeholder="Label (e.g. Worker config)">
+        <input id="st-extra-path" type="text" placeholder="/home/ubuntu/worker/config.yaml">
+        <select id="st-extra-kind" aria-label="Config file type">
+          <option value="env">env</option>
+          <option value="yaml">yaml</option>
+          <option value="json">json</option>
+          <option value="caddy">caddy</option>
+          <option value="text">text</option>
+        </select>
+        <button type="button" class="btn btn-sm" id="st-extra-add">Add file</button>
+      </div>
+      <p class="meta-text" id="st-allowed-roots"></p>
+
+      <h4 class="form-section-title">Telegram notifications</h4>
+      <p class="meta-text" id="st-tg-status">Checking Telegram env vars…</p>
+      <div class="notify-grid">
+        <label class="check-inline"><input type="checkbox" id="nt-enabled"><span>Enabled</span></label>
+        <label class="check-inline"><input type="checkbox" id="nt-deploy-ok"><span>Deploy succeeded</span></label>
+        <label class="check-inline"><input type="checkbox" id="nt-deploy-fail"><span>Deploy failed</span></label>
+        <label class="check-inline"><input type="checkbox" id="nt-service"><span>Service &amp; Hermes actions</span></label>
+        <label class="check-inline"><input type="checkbox" id="nt-config"><span>Config saved</span></label>
+        <label class="check-inline"><input type="checkbox" id="nt-caddy"><span>Caddy reloaded</span></label>
+      </div>
+
+      <div class="form-actions">
+        <div class="form-actions-left">
+          <button type="button" class="btn" id="st-test-tg">Send test message</button>
+          <button type="button" class="btn btn-danger" id="st-logout-all">Revoke all sessions</button>
+        </div>
+        <button type="submit" class="btn btn-primary" id="st-save-btn">Save settings</button>
+      </div>
+    </form>
   </section>
+</section>
 
-</main>
+<!-- ── Native Dialogs (strictly Sign-in + Confirmations) ───────────────── -->
+<dialog class="cc-dialog" id="signin-dialog" aria-labelledby="signin-title">
+  <form id="signin-form" method="dialog">
+    <div class="dialog-head">
+      <h2 id="signin-title">Sign in</h2>
+      <button type="button" class="btn btn-sm" id="signin-close">Cancel</button>
+    </div>
+    <div class="dialog-body">
+      <p class="dialog-desc">Enter your operator credentials to unlock apps, deploy controls, Hermes, and config tools.</p>
+      <div class="field">
+        <label for="login-username">Username</label>
+        <input id="login-username" name="username" type="text" autocomplete="username" required>
+      </div>
+      <div class="field">
+        <label for="login-password">Password</label>
+        <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+      </div>
+      <div class="form-error" id="login-error" role="alert" hidden></div>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="btn" id="signin-cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary" id="login-submit">Sign in</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="cc-dialog" id="confirm-dialog" aria-labelledby="confirm-title">
+  <form id="confirm-form" method="dialog">
+    <div class="dialog-head">
+      <h2 id="confirm-title">Confirm action</h2>
+      <button type="button" class="btn btn-sm" id="confirm-close">Cancel</button>
+    </div>
+    <div class="dialog-body">
+      <p class="dialog-desc" id="confirm-desc"></p>
+      <pre class="dialog-cmd" id="confirm-cmd" hidden></pre>
+      <label class="check-inline confirm-force" id="confirm-force-wrap" hidden>
+        <input type="checkbox" id="confirm-force">
+        <span>Force sync (<code>git reset --hard origin/&lt;branch&gt;</code>, discards uncommitted VPS edits)</span>
+      </label>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="btn" id="confirm-cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary" id="confirm-submit">Confirm</button>
+    </div>
+  </form>
+</dialog>
 
 <script src="/app.js"></script>
+<script src="/console.js" defer></script>
 </body>
 </html>

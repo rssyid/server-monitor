@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-24T08:41:00Z",
+  "generatedAt": "2026-12-27T05:39:00Z",
   "title": "Design System: Gate Board",
   "extensions": {
     "colorMeta": {
@@ -93,12 +93,27 @@
           "#f4bdb2",
           "#fdebe8"
         ]
+      },
+      "stroke-trace-2": {
+        "role": "neutral",
+        "displayName": "Secondary Trace",
+        "canonical": "#5b6778",
+        "tonalRamp": [
+          "#171b22",
+          "#272f3a",
+          "#3e4959",
+          "#5b6778",
+          "#778496",
+          "#97a3b4",
+          "#bcc5d1",
+          "#e6eaf0"
+        ]
       }
     },
     "typographyMeta": {
       "verdict": {
         "displayName": "Verdict",
-        "purpose": "Single-sentence status summary in the top bar."
+        "purpose": "Single-sentence status summary in the top bar and Command Center view headings."
       },
       "metric-value": {
         "displayName": "Metric Value",
@@ -110,23 +125,23 @@
       },
       "metric-name": {
         "displayName": "Metric Name",
-        "purpose": "Row title for CPU, Memory, Swap, or Disk."
+        "purpose": "Row title for CPU, Memory, Swap, Disk, and operator board entries."
       },
       "body": {
         "displayName": "Body",
-        "purpose": "Operator prose and alert messages."
+        "purpose": "Operator prose, dialogs, and alert messages."
       },
       "detail": {
         "displayName": "Detail",
-        "purpose": "Inline hardware and capacity breakdowns."
+        "purpose": "Inline hardware, capacity, and secondary operator metadata."
       },
       "meta": {
         "displayName": "Meta",
-        "purpose": "Hostnames, timestamps, footer provenance, and inline code."
+        "purpose": "Hostnames, timestamps, console output, config text, and inline code."
       },
       "label": {
         "displayName": "Label",
-        "purpose": "Uppercase monospace badges, column headers, and SVG annotations."
+        "purpose": "Uppercase monospace badges, column headers, nav tabs, buttons, and SVG annotations."
       }
     },
     "shadows": [],
@@ -135,6 +150,11 @@
         "name": "row-tint",
         "value": "background-color 180ms ease-out",
         "purpose": "Smoothly shifts metric row background when crossing threshold limits; disabled under prefers-reduced-motion."
+      },
+      {
+        "name": "control-state",
+        "value": "background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out",
+        "purpose": "Immediate button and nav-tab state feedback; disabled under prefers-reduced-motion."
       }
     ],
     "breakpoints": [
@@ -159,23 +179,23 @@
       "refersTo": "badge-ok",
       "description": "In-range semantic badge paired with explicit state text.",
       "html": "<span class=\"ds-badge-ok\">OK</span>",
-      "css": ".ds-badge-ok { display: inline-flex; align-items: center; justify-content: center; min-width: 72px; padding: 4px 10px; border-radius: 2px; border: 1px solid var(--ok-border, #b6dec9); background: var(--ok-bg, #e3f5ec); color: var(--ok-ink, #156f4b); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }"
+      "css": ".ds-badge-ok { display: inline-flex; align-items: center; justify-content: center; min-width: 68px; padding: 4px 8px; border-radius: 2px; border: 1px solid var(--ok-border, #b6dec9); background: var(--ok-bg, #e3f5ec); color: var(--ok-ink, #156f4b); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }"
     },
     {
       "name": "Status Badge (Watch)",
       "kind": "chip",
       "refersTo": "badge-watch",
-      "description": "Elevated warning badge for metrics above watch threshold.",
+      "description": "Elevated warning badge for metrics above watch threshold or active deploys.",
       "html": "<span class=\"ds-badge-watch\">WATCH</span>",
-      "css": ".ds-badge-watch { display: inline-flex; align-items: center; justify-content: center; min-width: 72px; padding: 4px 10px; border-radius: 2px; border: 1px solid var(--watch-border, #d4b000); background: var(--watch-bg, #ffd400); color: var(--watch-ink, #111418); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }"
+      "css": ".ds-badge-watch { display: inline-flex; align-items: center; justify-content: center; min-width: 68px; padding: 4px 8px; border-radius: 2px; border: 1px solid var(--watch-border, #d4b000); background: var(--watch-bg, #ffd400); color: var(--watch-ink, #111418); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }"
     },
     {
       "name": "Status Badge (High)",
       "kind": "chip",
       "refersTo": "badge-high",
-      "description": "Critical alert badge for high metrics or a stopped gateway.",
+      "description": "Critical alert badge for high metrics, failed deploys, or a stopped gateway.",
       "html": "<span class=\"ds-badge-high\">HIGH</span>",
-      "css": ".ds-badge-high { display: inline-flex; align-items: center; justify-content: center; min-width: 72px; padding: 4px 10px; border-radius: 2px; border: 1px solid var(--high-border, #9f2916); background: var(--high-bg, #c4361f); color: var(--high-ink, #ffffff); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }"
+      "css": ".ds-badge-high { display: inline-flex; align-items: center; justify-content: center; min-width: 68px; padding: 4px 8px; border-radius: 2px; border: 1px solid var(--high-border, #9f2916); background: var(--high-bg, #c4361f); color: var(--high-ink, #ffffff); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }"
     },
     {
       "name": "Status Badge (Idle)",
@@ -183,15 +203,47 @@
       "refersTo": "badge-idle",
       "description": "Neutral badge for 0% or loading readings.",
       "html": "<span class=\"ds-badge-idle\">IDLE</span>",
-      "css": ".ds-badge-idle { display: inline-flex; align-items: center; justify-content: center; min-width: 72px; padding: 4px 10px; border-radius: 2px; border: 1px solid var(--idle-border, #cfd4dc); background: var(--idle-bg, #eef0f3); color: var(--idle-ink, #4b5563); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }"
+      "css": ".ds-badge-idle { display: inline-flex; align-items: center; justify-content: center; min-width: 68px; padding: 4px 8px; border-radius: 2px; border: 1px solid var(--idle-border, #cfd4dc); background: var(--idle-bg, #eef0f3); color: var(--idle-ink, #4b5563); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }"
     },
     {
       "name": "Top Shell Bar",
       "kind": "nav",
       "refersTo": "topbar",
-      "description": "Full-bleed matte-slate header with imprint, host, timestamp, and live verdict.",
-      "html": "<div class=\"ds-topbar\"><div class=\"ds-topbar-meta\"><span>SERVER MONITOR</span><span>vps-01 · 15:40:00 WIB</span></div><p class=\"ds-verdict\">All systems normal.</p></div>",
-      "css": ".ds-topbar { background: var(--shell, #14181d); color: var(--shell-ink, #f1f5f9); padding: 16px 24px 18px; border-bottom: 1px solid var(--shell-rule, #28303b); font-family: 'Barlow', system-ui, sans-serif; } .ds-topbar-meta { display: flex; justify-content: space-between; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--shell-muted, #9aa8b8); } .ds-verdict { margin: 10px 0 0; font-size: 20px; font-weight: 500; color: var(--ok-shell, #4ade9a); }"
+      "description": "Full-bleed matte-slate header with imprint, host, timestamp, auth slot, verdict, and authenticated tab strip.",
+      "html": "<div class=\"ds-topbar\"><div class=\"ds-topbar-meta\"><span>SERVER MONITOR</span><span>vps-01 · 15:40:00 WIB</span></div><p class=\"ds-verdict\">All systems normal.</p><nav class=\"ds-nav\"><span class=\"ds-tab ds-tab-active\">Overview</span><span class=\"ds-tab\">Apps</span><span class=\"ds-tab\">Hermes</span></nav></div>",
+      "css": ".ds-topbar { background: var(--shell, #14181d); color: var(--shell-ink, #f1f5f9); padding: 16px 24px 18px; border-bottom: 1px solid var(--shell-rule, #28303b); font-family: 'Barlow', system-ui, sans-serif; } .ds-topbar-meta { display: flex; justify-content: space-between; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: var(--shell-muted, #9aa8b8); } .ds-verdict { margin: 10px 0 0; font-size: 20px; font-weight: 500; color: var(--ok-shell, #4ade9a); } .ds-nav { display: flex; gap: 12px; margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--shell-rule, #28303b); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; text-transform: uppercase; } .ds-tab { color: var(--shell-muted, #9aa8b8); padding-bottom: 6px; border-bottom: 2px solid transparent; } .ds-tab-active { color: var(--shell-ink, #f1f5f9); border-bottom-color: var(--shell-ink, #f1f5f9); }"
+    },
+    {
+      "name": "Primary Action Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Neutral high-contrast ink button for primary operator actions without spending signal hues.",
+      "html": "<button class=\"ds-btn-primary\">Deploy</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; min-height: 34px; padding: 6px 12px; border: 1px solid var(--ink, #111418); border-radius: 2px; background: var(--ink, #111418); color: var(--surface, #f7f8fa); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer; } .ds-btn-primary:hover { background: var(--ink-muted, #4b5563); border-color: var(--ink-muted, #4b5563); } .ds-btn-primary:focus-visible { outline: 2px solid var(--ink, #111418); outline-offset: 2px; }"
+    },
+    {
+      "name": "Ghost Action Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Hairline neutral button for secondary actions like Refresh, Logs, and Edit.",
+      "html": "<button class=\"ds-btn-ghost\">Logs</button>",
+      "css": ".ds-btn-ghost { display: inline-flex; align-items: center; justify-content: center; min-height: 34px; padding: 6px 12px; border: 1px solid var(--rule, #cfd4dc); border-radius: 2px; background: var(--surface, #f7f8fa); color: var(--ink, #111418); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer; } .ds-btn-ghost:hover { background: var(--surface-alt, #eef0f3); border-color: var(--ink-muted, #4b5563); }"
+    },
+    {
+      "name": "Danger Outline Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Outlined destructive trigger used on rows and panels prior to confirmation.",
+      "html": "<button class=\"ds-btn-danger\">Stop</button>",
+      "css": ".ds-btn-danger { display: inline-flex; align-items: center; justify-content: center; min-height: 34px; padding: 6px 12px; border: 1px solid var(--high-border, #9f2916); border-radius: 2px; background: var(--surface, #f7f8fa); color: var(--high-text, #a52714); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer; } .ds-btn-danger:hover { background: var(--high-row, #fdebe8); }"
+    },
+    {
+      "name": "Inline Console Pane",
+      "kind": "custom",
+      "refersTo": "console-pane",
+      "description": "Matte-slate monospace output pane for streaming SSE deploys and service logs.",
+      "html": "<pre class=\"ds-console\">[21:40:02] git pull --ff-only origin main\n[21:40:03] Already up to date.</pre>",
+      "css": ".ds-console { margin: 0; padding: 14px 16px; background: var(--shell, #14181d); color: var(--shell-ink, #f1f5f9); border: 1px solid var(--shell-rule, #28303b); border-radius: 2px; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; line-height: 1.5; }"
     },
     {
       "name": "Machine Pass Panel",
@@ -204,35 +256,38 @@
   ],
   "narrative": {
     "northStar": "The Gate Board",
-    "overview": "Server Monitor pairs a segmented Machine Pass with a fixed-column Live Metric Board, inspired by airport departure documents where changed states light up in place instead of hiding inside tabs or nested cards. The surface is built for fast day-and-night health checks on desktop and phone, adapting automatically through prefers-color-scheme.\n\nIt rejects white SaaS card grids, drop shadows, glass effects, decorative icons, and scrolling editorial essays. Hairline borders organize data, and color only appears where a system state needs attention.",
+    "overview": "Server Monitor pairs a segmented Machine Pass with a fixed-column Live Metric Board, inspired by airport departure documents where changed states light up in place instead of hiding inside nested cards. When authenticated, the same flat hairline system extends into the VPS Command Center via a single top navigation strip (Overview, Apps, Hermes, Configs, Network, Audit), inline workspaces for app registration and live deploy output, and native <dialog> prompts reserved strictly for sign-in and mutating confirmations.\n\nThe surface is built for fast day-and-night health checks and routine VPS operations on desktop and phone, adapting automatically through prefers-color-scheme. It rejects white SaaS card grids, drop shadows, glass effects, decorative icons, and scrolling editorial essays.",
     "keyCharacteristics": [
-      "All six signals (Gateway, Host uptime, CPU, Memory, Swap, Disk) and four 5-minute trends fit in one desktop viewport.",
-      "Matte-slate top shell holds the hostname, WIB timestamp, and one-line verdict.",
+      "Public / keeps all six signals (Gateway, Host uptime, CPU, Memory, Swap, Disk) and four 5-minute trends inside one desktop viewport.",
+      "Matte-slate top shell holds the hostname, WIB timestamp, Sign in / session controls, one-line verdict, and (when authenticated) the tab strip.",
       "Color stays strictly semantic: emerald for OK/Running, signal yellow for Watch, vermilion for High/Stopped.",
-      "Machine Pass moves above the metric rows on mobile so a stopped gateway and its start command lead the first screen."
+      "Machine Pass moves above the metric rows on mobile so a stopped gateway and its start command lead the first screen.",
+      "Routine editing and live streaming stay inline alongside the boards; <dialog> is reserved for authentication and destructive/mutating confirmations."
     ],
     "rules": [
       {
         "name": "The Quarantined Signal Rule",
-        "body": "Never spend yellow, red, or green on decorative chrome, icons, or chart fills; reserve them strictly for status badges, verdict text, threshold lines, and alerted rows.",
+        "body": "Never spend yellow, red, or green on decorative chrome, icons, or chart fills; reserve them strictly for status badges, verdict text, threshold lines, alerted rows, and the final destructive confirmation button inside #confirm-dialog.",
         "section": "colors"
       }
     ],
     "dos": [
-      "Do keep all functional labels, badges, captions, and SVG annotations at 11px or larger.",
-      "Do pair every color state with explicit text (OK, WATCH, HIGH, RUNNING, STOPPED, CHECK) so meaning never relies on color alone.",
-      "Do use data.ts (server clock) for the sparkline X-axis so browser clock drift cannot shift readings.",
-      "Do maintain WCAG AA contrast (>= 4.5:1) in both light and dark modes, tinting muted text on dark slate from slate (#9aa8b8)."
+      "Do keep all functional labels, badges, captions, buttons, and SVG annotations at 11px or larger.",
+      "Do pair every color state with explicit text so meaning never relies on color alone.",
+      "Do use data.ts (server clock) for sparkline X-axes so browser clock drift cannot shift readings.",
+      "Do maintain WCAG AA contrast (>= 4.5:1) in both light and dark modes, tinting muted text on dark slate from slate (#9aa8b8).",
+      "Do keep routine forms and live streaming consoles inline rather than stacking modals."
     ],
     "donts": [
-      "Don't add shadows, gradients, rounded side-stripe bars, nested cards, or decorative icons/emojis.",
-      "Don't put unverified claims or placeholder states in the UI; every status must trace to /proc, statfs, or gateway.pid.",
-      "Don't add client frameworks, charting libraries, or build steps."
+      "Don't add shadows, gradients, rounded side-stripe bars, nested cards, eyebrow kickers, section numbers, or decorative icons/emojis.",
+      "Don't put unverified claims or placeholder states in the UI; every status must trace to a real host check.",
+      "Don't add client frameworks, charting libraries, or build steps.",
+      "Don't unmask .env secret values by default."
     ]
   },
   "designMdFingerprint": {
     "algorithm": "sha256",
     "normalization": "lf-v1",
-    "digest": "df4e30f12dfd800ff3a62d469da83c590ee3c4638d32869346041e2ee1e5c8ee"
+    "digest": "f0030bcd162977d87ba89ee4614187bbc31376fbfc2f88064ec5542c2e466482"
   }
 }
