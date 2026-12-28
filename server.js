@@ -2,13 +2,14 @@
 
 const express = require('express');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
 const { loadEnv } = require('./lib/env');
 loadEnv(path.join(__dirname, '.env'));
 
-const { createStore, clampThresholdPair, DEFAULT_THRESHOLDS } = require('./lib/store');
+const { createStore, clampThresholdPair, DEFAULT_THRESHOLDS, DEFAULT_WATCHDOG, DEFAULT_PRESETS } = require('./lib/store');
 const { createAuth } = require('./lib/auth');
 const {
   SAMPLE_MS,
@@ -20,8 +21,17 @@ const hermes = require('./lib/hermes');
 const pm2 = require('./lib/pm2');
 const caddy = require('./lib/caddy');
 const configs = require('./lib/configs');
-const { inspectRepo, createDeployManager } = require('./lib/deploy');
+const {
+  inspectRepo,
+  listRecentCommits,
+  verifyGithubSignature,
+  createDeployManager,
+} = require('./lib/deploy');
 const { createNotifier } = require('./lib/notify');
+const { createWatchdog } = require('./lib/watchdog');
+const wizard = require('./lib/wizard');
+const { streamFileTail } = require('./lib/logs');
+const ops = require('./lib/ops');
 
 const APP_ID_RE = /^[a-z0-9][a-z0-9._-]{0,48}$/;
 const BRANCH_RE = /^[a-zA-Z0-9._/-]{1,80}$/;
@@ -35,7 +45,32 @@ function slugifyAppId(name) {
   return base || `app-${crypto.randomBytes(3).toString('hex')}`;
 }
 
-function validateAppInput(body, { existingId = null } = {}) {
+function maskSecret(secret) {
+  const s = String(secret || '');
+  if (!s) return '';
+  if (s.length <= 8) return '********';
+  return `${s.slice(0, 4)}…${s.slice(-4)}`;
+}
+
+function redactPublicStats(data) {
+  return {
+    ...data,
+    publicMode: true,
+    host: {
+      hostname: 'VPS',
+      platform: 'Linux',
+      loadavg: null,
+    },
+    gateway: {
+      ...data.gateway,
+      pid: null,
+      version: null,
+      detail: data.gateway.state === 'running' ? 'active' : 'unavailable',
+    },
+  };
+}
+
+function validateAppInput(body, { existingId = null, existingApp = null } = {}) {
   const name = String(body?.name || '').trim();
   if (!name || name.length > 80) return { error: 'App name is required (max 80 chars).' };
 
@@ -74,6 +109,14 @@ function validateAppInput(body, { existingId = null } = {}) {
   const restartCommand = String(body?.restartCommand || '').trim().slice(0, 400);
   const caddyDomain = String(body?.caddyDomain || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
   const envPath = String(body?.envPath || '').trim();
+  const webhookEnabled = typeof body?.webhookEnabled === 'boolean'
+    ? body.webhookEnabled
+    : Boolean(existingApp?.webhookEnabled);
+
+  let webhookSecret = existingApp?.webhookSecret || '';
+  if (webhookEnabled && !webhookSecret) {
+    webhookSecret = crypto.randomBytes(32).toString('hex');
+  }
 
   if (restartType === 'custom' && !restartCommand) {
     return { error: 'Restart command is required when restart type is custom.' };
@@ -93,20 +136,34 @@ function validateAppInput(body, { existingId = null } = {}) {
       healthUrl,
       caddyDomain,
       envPath,
+      webhookEnabled,
+      webhookSecret,
     },
+  };
+}
+
+function sanitizeAppForClient(item) {
+  const { webhookSecret, ...rest } = item;
+  return {
+    ...rest,
+    webhookEnabled: Boolean(item.webhookEnabled),
+    hasWebhookSecret: Boolean(webhookSecret),
+    webhookSecretMasked: maskSecret(webhookSecret),
+    webhookPath: `/api/webhooks/github/${encodeURIComponent(item.id)}`,
   };
 }
 
 function createApp(options = {}) {
   const envRef = options.env || process.env;
   const dataDir = options.dataDir || envRef.DATA_DIR || path.join(__dirname, 'data');
-  const store = options.store || createStore(dataDir);
+  const store = options.store || createStore(dataDir, envRef);
   const auth = options.auth || createAuth(store, envRef);
   const pm2Svc = options.pm2 || pm2;
   const hermesSvc = options.hermes || hermes;
   const caddySvc = options.caddy || caddy;
   const notify = options.notify || createNotifier({ store, envRef, fetchImpl: options.fetchImpl });
   const prober = options.prober || caddySvc.createSiteProber({ fetchImpl: options.fetchImpl });
+  const baseDeployDir = options.baseDeployDir || envRef.APPS_BASE_DIR || os.homedir();
 
   const getHermesHome = () => hermesSvc.defaultHermesHome(store.readConfig().hermes.home || envRef.HERMES_HOME);
   const getAllowedRoots = () => configs.getAllowedRoots(envRef);
@@ -126,12 +183,27 @@ function createApp(options = {}) {
     fetchImpl: options.fetchImpl,
   });
 
+  const watchdog = options.watchdog || createWatchdog({
+    store,
+    pm2: pm2Svc,
+    caddy: caddySvc,
+    prober,
+    notify,
+    envRef,
+    warmupMs: options.watchdogWarmupMs ?? 15000,
+  });
+
   const app = express();
   if (String(envRef.TRUST_PROXY || '').toLowerCase() === 'true') {
     app.set('trust proxy', 1);
   }
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '512kb' }));
+  app.use(express.json({
+    limit: '512kb',
+    verify: (req, _res, buf) => {
+      req.rawBody = buf;
+    },
+  }));
 
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -142,10 +214,63 @@ function createApp(options = {}) {
 
   app.use(express.static(path.join(__dirname, 'public'), { maxAge: 0, etag: false }));
 
-  // ── Public health endpoint (contract unchanged) ──────────────────────────
+  // ── Public health endpoint (redacted when unauthenticated) ───────────────
   app.get('/api/stats', (req, res) => {
     res.set('Cache-Control', 'no-store');
-    res.json(metrics.payload());
+    const data = metrics.payload();
+    const session = auth.getSession(req);
+    if (!session) {
+      return res.json(redactPublicStats(data));
+    }
+    return res.json({ ...data, publicMode: false });
+  });
+
+  // ── GitHub Auto-Deploy Webhook (HMAC-SHA256 authenticated) ───────────────
+  app.post('/api/webhooks/github/:appId', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const cfg = store.readConfig();
+    const targetApp = cfg.apps.find((a) => a.id === req.params.appId);
+    if (!targetApp || !targetApp.webhookEnabled || !targetApp.webhookSecret) {
+      return res.status(404).json({ error: 'Webhook not enabled for this app.' });
+    }
+
+    const sig = req.get('x-hub-signature-256') || '';
+    const ip = auth.getClientIp(req);
+    if (!verifyGithubSignature(req.rawBody, sig, targetApp.webhookSecret)) {
+      store.writeAudit({
+        actor: 'github-webhook',
+        ip,
+        action: 'webhook.reject',
+        target: targetApp.name,
+        status: 'failed',
+        detail: 'Invalid HMAC-SHA256 signature',
+      });
+      return res.status(401).json({ error: 'Invalid webhook signature.' });
+    }
+
+    const event = String(req.get('x-github-event') || '').toLowerCase();
+    if (event === 'ping') {
+      return res.json({ ok: true, pong: true, appId: targetApp.id });
+    }
+    if (event !== 'push') {
+      return res.json({ ok: true, skipped: true, reason: `Ignored event: ${event || 'unknown'}` });
+    }
+
+    const expectedRef = `refs/heads/${targetApp.branch || 'main'}`;
+    const pushedRef = String(req.body?.ref || '');
+    if (pushedRef !== expectedRef) {
+      return res.json({ ok: true, skipped: true, reason: `Ignored branch ref: ${pushedRef}` });
+    }
+
+    const result = deployManager.startDeploy(targetApp, {
+      forcePull: false,
+      actor: 'github-webhook',
+      ip,
+    });
+    if (!result.ok) {
+      return res.status(result.status || 409).json({ error: result.error, deployId: result.deployId || null });
+    }
+    return res.status(202).json(result);
   });
 
   // ── Auth endpoints ───────────────────────────────────────────────────────
@@ -276,10 +401,12 @@ function createApp(options = {}) {
         const git = item.repoPath ? await inspectRepo(item.repoPath) : { isGitRepo: false, error: 'No repo path' };
         const probe = item.caddyDomain ? (probes[item.caddyDomain] || null) : (item.healthUrl ? (probes[item.healthUrl] || null) : null);
         const lastDeploy = deploys.find((d) => d.appId === item.id) || null;
+        const gitUpdate = item.repoPath ? deployManager.getCachedUpdate(item.repoPath, item.branch || 'main') : null;
         return {
-          ...item,
+          ...sanitizeAppForClient(item),
           pm2: proc,
           git,
+          gitUpdate,
           probe,
           lastDeploy,
           activeDeployId: deployManager.isAppDeploying(item.id),
@@ -302,7 +429,37 @@ function createApp(options = {}) {
       pm2Error: pm2Listing.error,
       caddyAvailable: caddyInfo.available,
       caddyError: caddyInfo.error,
+      baseDeployDir,
     });
+  });
+
+  admin.post('/apps/check-updates', async (req, res) => {
+    const cfg = store.readConfig();
+    const force = Boolean(req.body?.force);
+    const results = {};
+    for (const item of cfg.apps) {
+      if (!item.repoPath) continue;
+      results[item.id] = await deployManager.checkRepoUpdates(item.repoPath, item.branch || 'main', { force });
+    }
+    res.json({ updates: results });
+  });
+
+  admin.post('/apps/provision', (req, res) => {
+    const { spec, error } = wizard.validateProvisionInput(req.body, { baseDir: baseDeployDir });
+    if (error) return res.status(400).json({ error });
+    const out = wizard.startProvision(spec, {
+      store,
+      deployManager,
+      pm2: pm2Svc,
+      caddy: caddySvc,
+      notify,
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      baseDir: baseDeployDir,
+      skipPm2: Boolean(options.skipWizardPm2),
+    });
+    if (!out.ok) return res.status(out.status || 400).json({ error: out.error });
+    return res.status(202).json(out);
   });
 
   admin.post('/apps', (req, res) => {
@@ -318,7 +475,7 @@ function createApp(options = {}) {
     cfg.apps.push(record);
     store.writeConfig(cfg);
     store.writeAudit({ actor: req.session.username, ip: auth.getClientIp(req), action: 'app.create', target: record.name, status: 'ok', detail: `id=${record.id}, restart=${record.restartType}` });
-    return res.status(201).json({ app: record });
+    return res.status(201).json({ app: sanitizeAppForClient(record) });
   });
 
   admin.put('/apps/:id', (req, res) => {
@@ -326,18 +483,19 @@ function createApp(options = {}) {
     const idx = cfg.apps.findIndex((a) => a.id === req.params.id);
     if (idx === -1) return res.status(404).json({ error: 'App not found.' });
 
-    const { app: nextApp, error } = validateAppInput(req.body, { existingId: req.params.id });
+    const existing = cfg.apps[idx];
+    const { app: nextApp, error } = validateAppInput(req.body, { existingId: req.params.id, existingApp: existing });
     if (error) return res.status(400).json({ error });
 
     const record = {
       ...nextApp,
-      createdAt: cfg.apps[idx].createdAt || Date.now(),
+      createdAt: existing.createdAt || Date.now(),
       updatedAt: Date.now(),
     };
     cfg.apps[idx] = record;
     store.writeConfig(cfg);
     store.writeAudit({ actor: req.session.username, ip: auth.getClientIp(req), action: 'app.update', target: record.name, status: 'ok', detail: `id=${record.id}` });
-    return res.json({ app: record });
+    return res.json({ app: sanitizeAppForClient(record) });
   });
 
   admin.delete('/apps/:id', (req, res) => {
@@ -348,6 +506,74 @@ function createApp(options = {}) {
     store.writeConfig(cfg);
     store.writeAudit({ actor: req.session.username, ip: auth.getClientIp(req), action: 'app.delete', target: removed.name, status: 'ok', detail: `id=${removed.id}` });
     return res.json({ ok: true, id: removed.id });
+  });
+
+  // Per-app webhook secret reveal & rotate
+  admin.get('/apps/:id/webhook-secret', (req, res) => {
+    const cfg = store.readConfig();
+    const item = cfg.apps.find((a) => a.id === req.params.id);
+    if (!item) return res.status(404).json({ error: 'App not found.' });
+    res.json({
+      appId: item.id,
+      webhookEnabled: Boolean(item.webhookEnabled),
+      webhookSecret: item.webhookSecret || '',
+      webhookPath: `/api/webhooks/github/${encodeURIComponent(item.id)}`,
+    });
+  });
+
+  admin.post('/apps/:id/webhook/rotate', (req, res) => {
+    const cfg = store.readConfig();
+    const idx = cfg.apps.findIndex((a) => a.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: 'App not found.' });
+    const secret = crypto.randomBytes(32).toString('hex');
+    cfg.apps[idx].webhookSecret = secret;
+    if (typeof req.body?.enabled === 'boolean') cfg.apps[idx].webhookEnabled = req.body.enabled;
+    else cfg.apps[idx].webhookEnabled = true;
+    cfg.apps[idx].updatedAt = Date.now();
+    store.writeConfig(cfg);
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'app.webhook_rotate',
+      target: cfg.apps[idx].name,
+      status: 'ok',
+      detail: `enabled=${cfg.apps[idx].webhookEnabled}`,
+    });
+    return res.json({
+      appId: cfg.apps[idx].id,
+      webhookEnabled: cfg.apps[idx].webhookEnabled,
+      webhookSecret: secret,
+      webhookSecretMasked: maskSecret(secret),
+      webhookPath: `/api/webhooks/github/${encodeURIComponent(cfg.apps[idx].id)}`,
+    });
+  });
+
+  // Commits & Rollback
+  admin.get('/apps/:id/commits', async (req, res) => {
+    const cfg = store.readConfig();
+    const targetApp = cfg.apps.find((a) => a.id === req.params.id);
+    if (!targetApp) return res.status(404).json({ error: 'App not found.' });
+    if (!targetApp.repoPath) return res.status(400).json({ error: 'No repository path linked for this app.' });
+    const limit = Math.max(1, Math.min(30, Number(req.query.limit) || 10));
+    const out = await listRecentCommits(targetApp.repoPath, limit);
+    if (!out.ok) return res.status(400).json(out);
+    return res.json(out);
+  });
+
+  admin.post('/apps/:id/rollback', (req, res) => {
+    const cfg = store.readConfig();
+    const targetApp = cfg.apps.find((a) => a.id === req.params.id);
+    if (!targetApp) return res.status(404).json({ error: 'App not found.' });
+    const targetCommit = String(req.body?.targetCommit || '').trim();
+    const result = deployManager.startRollback(targetApp, {
+      targetCommit,
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+    });
+    if (!result.ok) {
+      return res.status(result.status || 400).json({ error: result.error, deployId: result.deployId || null });
+    }
+    return res.status(202).json(result);
   });
 
   // Deploy & SSE streaming
@@ -382,7 +608,7 @@ function createApp(options = {}) {
     deployManager.subscribeStream(req.params.deployId, req, res);
   });
 
-  // PM2 process control & logs
+  // PM2 process control & logs (including SSE live tail)
   admin.post('/pm2/:name/:action', async (req, res) => {
     const { name, action } = req.params;
     const result = await pm2Svc.controlProcess(name, action, { bin: envRef.PM2_BIN || '' });
@@ -417,7 +643,18 @@ function createApp(options = {}) {
     return res.json(result);
   });
 
-  // Hermes gateway control & logs
+  admin.get('/pm2/:name/logs/stream', async (req, res) => {
+    const listing = await pm2Svc.listProcesses({ bin: envRef.PM2_BIN || '' });
+    if (!listing.available) return res.status(503).json({ error: listing.error || 'PM2 unavailable.' });
+    const proc = listing.processes.find((p) => p.name === req.params.name);
+    if (!proc) return res.status(404).json({ error: `PM2 process "${req.params.name}" not found.` });
+    const sources = [];
+    if (proc.outLog) sources.push({ label: 'OUT', path: proc.outLog });
+    if (proc.errLog) sources.push({ label: 'ERR', path: proc.errLog });
+    return streamFileTail(sources, req, res, { initialLines: 150, pollMs: 1000 });
+  });
+
+  // Hermes gateway control & logs (including SSE live tail)
   admin.get('/hermes', (req, res) => {
     const cfg = store.readConfig();
     const home = getHermesHome();
@@ -471,6 +708,16 @@ function createApp(options = {}) {
     } catch (err) {
       return res.status(500).json({ available: false, files: logs, selected, error: err.message });
     }
+  });
+
+  admin.get('/hermes/logs/stream', (req, res) => {
+    const cfg = store.readConfig();
+    const home = getHermesHome();
+    const logs = hermesSvc.listHermesLogs(home, cfg.hermes.logPath || envRef.HERMES_LOG_PATH || '');
+    if (!logs.length) return res.status(404).json({ error: 'No Hermes log files found.' });
+    const wanted = String(req.query.file || '').trim();
+    const selected = logs.find((f) => f.id === wanted || f.path === wanted) || logs[0];
+    return streamFileTail([{ label: selected.label, path: selected.path }], req, res, { initialLines: 200, pollMs: 1000 });
   });
 
   // Allowlisted config editor
@@ -645,6 +892,164 @@ function createApp(options = {}) {
     res.json(await buildNetworkSnapshot(true));
   });
 
+  // ── Ops Tab (Cron Jobs, Storage Cleanup, Command Presets) ────────────────
+  const readCronFn = options.readCrontab || ops.readCrontab;
+  const writeCronFn = options.writeCrontab || ops.writeCrontab;
+
+  admin.get('/ops/cron', async (req, res) => {
+    const cron = await readCronFn();
+    res.json(cron);
+  });
+
+  admin.post('/ops/cron', async (req, res) => {
+    const schedule = String(req.body?.schedule || '').trim();
+    const command = String(req.body?.command || '').trim();
+    if (!ops.validateCronSchedule(schedule)) {
+      return res.status(400).json({ error: 'Invalid cron schedule (use 5 fields or @hourly/@daily/@weekly/@reboot).' });
+    }
+    if (!command || command.includes('\n') || command.includes('\r')) {
+      return res.status(400).json({ error: 'Command must be a non-empty single line.' });
+    }
+    const cron = await readCronFn();
+    if (!cron.available) return res.status(500).json({ error: cron.error || 'crontab unavailable.' });
+    const nextRaw = `${cron.raw ? `${cron.raw.trimEnd()}\n` : ''}${schedule} ${command}\n`;
+    const wr = await writeCronFn(nextRaw, store, cron.raw);
+    if (!wr.ok) return res.status(500).json({ error: wr.error });
+    store.writeAudit({ actor: req.session.username, ip: auth.getClientIp(req), action: 'ops.cron_add', target: schedule, status: 'ok', detail: command });
+    return res.status(201).json(await readCronFn());
+  });
+
+  admin.post('/ops/cron/:index/toggle', async (req, res) => {
+    const idx = parseInt(req.params.index, 10);
+    const cron = await readCronFn();
+    if (!cron.available) return res.status(500).json({ error: cron.error || 'crontab unavailable.' });
+    const lines = cron.raw.split(/\r?\n/);
+    if (lines.length && lines[lines.length - 1] === '') lines.pop();
+    const entry = cron.entries.find((e) => e.index === idx);
+    if (!entry || (entry.type !== 'job' && entry.type !== 'paused')) {
+      return res.status(404).json({ error: 'Cron job line not found.' });
+    }
+    lines[idx] = entry.type === 'job'
+      ? `# [paused] ${entry.schedule} ${entry.command}`
+      : `${entry.schedule} ${entry.command}`;
+    const wr = await writeCronFn(`${lines.join('\n')}\n`, store, cron.raw);
+    if (!wr.ok) return res.status(500).json({ error: wr.error });
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: entry.type === 'job' ? 'ops.cron_pause' : 'ops.cron_resume',
+      target: entry.schedule,
+      status: 'ok',
+      detail: entry.command,
+    });
+    return res.json(await readCronFn());
+  });
+
+  admin.delete('/ops/cron/:index', async (req, res) => {
+    const idx = parseInt(req.params.index, 10);
+    const cron = await readCronFn();
+    if (!cron.available) return res.status(500).json({ error: cron.error || 'crontab unavailable.' });
+    const lines = cron.raw.split(/\r?\n/);
+    if (lines.length && lines[lines.length - 1] === '') lines.pop();
+    const entry = cron.entries.find((e) => e.index === idx);
+    if (!entry || (entry.type !== 'job' && entry.type !== 'paused')) {
+      return res.status(404).json({ error: 'Cron job line not found.' });
+    }
+    lines.splice(idx, 1);
+    const wr = await writeCronFn(lines.length ? `${lines.join('\n')}\n` : '', store, cron.raw);
+    if (!wr.ok) return res.status(500).json({ error: wr.error });
+    store.writeAudit({ actor: req.session.username, ip: auth.getClientIp(req), action: 'ops.cron_delete', target: entry.schedule, status: 'ok', detail: entry.command });
+    return res.json(await readCronFn());
+  });
+
+  admin.post('/ops/cron/:index/run', async (req, res) => {
+    const idx = parseInt(req.params.index, 10);
+    const cron = await readCronFn();
+    if (!cron.available) return res.status(500).json({ error: cron.error || 'crontab unavailable.' });
+    const entry = cron.entries.find((e) => e.index === idx);
+    if (!entry || (entry.type !== 'job' && entry.type !== 'paused')) {
+      return res.status(404).json({ error: 'Cron job line not found.' });
+    }
+    const out = ops.runCronJob(entry, { store, deployManager, actor: req.session.username, ip: auth.getClientIp(req) });
+    return res.status(202).json(out);
+  });
+
+  admin.get('/ops/storage', async (req, res) => {
+    const out = await ops.getStorageBreakdown({ store, hermesHome: getHermesHome() });
+    res.json(out);
+  });
+
+  admin.post('/ops/cleanup/:action', async (req, res) => {
+    const action = req.params.action;
+    if (!['pm2-flush', 'hermes-trim', 'prune-data'].includes(action)) {
+      return res.status(400).json({ error: `Invalid cleanup action: ${action}` });
+    }
+    const result = await ops.runSafeCleanup(action, {
+      store,
+      hermesHome: getHermesHome(),
+      pm2: pm2Svc,
+      minBytes: options.hermesTrimMinBytes,
+    });
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: `ops.cleanup_${action}`,
+      target: action,
+      status: result.ok ? 'ok' : 'failed',
+      detail: result.error || `reclaimed=${result.reclaimedBytes || 0}B`,
+    });
+    return res.status(result.ok ? 200 : 500).json(result);
+  });
+
+  admin.get('/ops/presets', (req, res) => {
+    res.json({ presets: store.readConfig().commandPresets });
+  });
+
+  admin.post('/ops/presets', (req, res) => {
+    const label = String(req.body?.label || '').trim().slice(0, 80);
+    const command = String(req.body?.command || '').trim().slice(0, 600);
+    const description = String(req.body?.description || '').trim().slice(0, 200);
+    if (!label || !command) return res.status(400).json({ error: 'Label and command are required.' });
+    const cfg = store.readConfig();
+    const id = slugifyAppId(label);
+    if (cfg.commandPresets.some((p) => p.id === id)) {
+      return res.status(409).json({ error: `Preset "${id}" already exists.` });
+    }
+    const preset = { id, label, command, description };
+    cfg.commandPresets.push(preset);
+    store.writeConfig(cfg);
+    store.writeAudit({ actor: req.session.username, ip: auth.getClientIp(req), action: 'ops.preset_add', target: label, status: 'ok', detail: command });
+    return res.status(201).json({ preset, presets: cfg.commandPresets });
+  });
+
+  admin.delete('/ops/presets/:id', (req, res) => {
+    const cfg = store.readConfig();
+    const idx = cfg.commandPresets.findIndex((p) => p.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: 'Preset not found.' });
+    const [removed] = cfg.commandPresets.splice(idx, 1);
+    store.writeConfig(cfg);
+    store.writeAudit({ actor: req.session.username, ip: auth.getClientIp(req), action: 'ops.preset_delete', target: removed.label, status: 'ok' });
+    return res.json({ ok: true, presets: cfg.commandPresets });
+  });
+
+  admin.post('/ops/presets/:id/run', (req, res) => {
+    const cfg = store.readConfig();
+    const preset = cfg.commandPresets.find((p) => p.id === req.params.id);
+    if (!preset) return res.status(404).json({ error: 'Preset not found.' });
+    const out = ops.runPresetJob(preset, { store, deployManager, actor: req.session.username, ip: auth.getClientIp(req) });
+    return res.status(202).json(out);
+  });
+
+  // ── Watchdog Status & Manual SSL Check ───────────────────────────────────
+  admin.get('/watchdog', (req, res) => {
+    res.json(watchdog.getStatus());
+  });
+
+  admin.post('/watchdog/check-ssl', async (req, res) => {
+    const out = await watchdog.evaluateSsl();
+    res.json({ ...out, status: watchdog.getStatus() });
+  });
+
   // Audit & Settings
   admin.get('/audit', (req, res) => {
     const limit = Math.max(10, Math.min(500, Number(req.query.limit) || 100));
@@ -660,9 +1065,10 @@ function createApp(options = {}) {
       caddy: cfg.caddy,
       extraConfigs: cfg.extraConfigs,
       notifications: cfg.notifications,
+      watchdog: cfg.watchdog,
       telegram: notify.getStatus(),
       allowedRoots: getAllowedRoots(),
-      defaults: { thresholds: DEFAULT_THRESHOLDS },
+      defaults: { thresholds: DEFAULT_THRESHOLDS, watchdog: DEFAULT_WATCHDOG, presets: DEFAULT_PRESETS },
     });
   });
 
@@ -690,6 +1096,9 @@ function createApp(options = {}) {
         caddyfilePath: String(body.caddy.caddyfilePath ?? current.caddy.caddyfilePath).trim() || '/etc/caddy/Caddyfile',
         useSudo: typeof body.caddy.useSudo === 'boolean' ? body.caddy.useSudo : current.caddy.useSudo,
       };
+    }
+    if (body.watchdog && typeof body.watchdog === 'object') {
+      current.watchdog = { ...current.watchdog, ...body.watchdog };
     }
     if (Array.isArray(body.extraConfigs)) {
       const roots = getAllowedRoots();
@@ -731,6 +1140,7 @@ function createApp(options = {}) {
       caddy: saved.caddy,
       extraConfigs: saved.extraConfigs,
       notifications: saved.notifications,
+      watchdog: saved.watchdog,
       telegram: notify.getStatus(),
     });
   });
@@ -755,7 +1165,7 @@ function createApp(options = {}) {
 
   app.use('/api/admin', admin);
 
-  return { app, metrics, store, auth, deployManager, notify };
+  return { app, metrics, store, auth, deployManager, notify, watchdog };
 }
 
 // Keep top-level helpers exported for backwards compatibility with server.test.js.
@@ -771,10 +1181,22 @@ function payload() {
 
 if (require.main === module) {
   const PORT = Number(process.env.PORT || 3001);
-  const { app, metrics } = createApp();
+  const { app, metrics, watchdog } = createApp();
   metrics.sample();
   metrics.pruneHistory();
-  setInterval(() => metrics.sample(), SAMPLE_MS);
+  setInterval(() => {
+    metrics.sample();
+    watchdog.evaluateMetricsAndGateway(metrics.payload());
+  }, SAMPLE_MS);
+  setInterval(() => {
+    watchdog.evaluatePm2().catch(() => {});
+  }, 30 * 1000).unref();
+  setInterval(() => {
+    watchdog.evaluateSsl().catch(() => {});
+  }, 6 * 60 * 60 * 1000).unref();
+  setTimeout(() => {
+    watchdog.evaluateSsl().catch(() => {});
+  }, 30 * 1000).unref();
   setInterval(() => metrics.pruneHistory(), 60 * 60 * 1000).unref();
   app.listen(PORT, () => {
     console.log(`Server monitor on http://localhost:${PORT}`);

@@ -30,6 +30,53 @@
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
 
+  // ── Day / Night Lamp Theme Toggle ───────────────────────────────────────
+  function getEffectiveTheme() {
+    const attr = document.documentElement.dataset.theme;
+    if (attr === 'light' || attr === 'dark') return attr;
+    try {
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  }
+
+  function syncThemeButton() {
+    const btn = byId('theme-toggle');
+    if (!btn) return;
+    const theme = getEffectiveTheme();
+    const isDark = theme === 'dark';
+    const rays = byId('lamp-rays');
+    const label = byId('theme-label');
+    if (rays) rays.style.display = isDark ? 'none' : '';
+    if (label) label.textContent = isDark ? 'Night' : 'Day';
+    btn.setAttribute('aria-pressed', isDark ? 'true' : 'false');
+    btn.setAttribute('aria-label', isDark ? 'Switch to Day mode' : 'Switch to Night mode');
+    btn.setAttribute('title', isDark ? 'Night mode active (click for Day)' : 'Day mode active (click for Night)');
+  }
+
+  function toggleTheme() {
+    const next = getEffectiveTheme() === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem('sm_theme', next);
+    } catch { /* ignore storage errors */ }
+    syncThemeButton();
+  }
+
+  function bindTheme() {
+    const btn = byId('theme-toggle');
+    if (btn) btn.addEventListener('click', toggleTheme);
+    syncThemeButton();
+    if (window.matchMedia) {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      const onChange = () => {
+        if (!document.documentElement.dataset.theme) syncThemeButton();
+      };
+      if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onChange);
+    }
+  }
+
   function fmtBytes(n) {
     if (!Number.isFinite(n) || n <= 0) return '0 B';
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -65,8 +112,6 @@
     return node;
   }
 
-  // Shared 0-100% scale anchored to server timestamp (nowTs)
-  // so browser clock drift cannot shift or hide samples.
   function drawSpark(svg, history, limits, nowTs, opts) {
     if (!svg) return;
     while (svg.firstChild) svg.removeChild(svg.firstChild);
@@ -228,6 +273,16 @@
 
   function render(data) {
     const nowTs = Number.isFinite(data.ts) ? data.ts : Date.now();
+    const isPublic = Boolean(data.publicMode);
+
+    // Toggle sensitive host identity cells based on Public Privacy Mode
+    byId('hostname').hidden = isPublic;
+    byId('cell-gw-pid').hidden = isPublic;
+    byId('cell-host-load').hidden = isPublic;
+    byId('pass-foot').hidden = isPublic;
+    const hostUpCell = byId('cell-host-uptime');
+    if (hostUpCell) hostUpCell.classList.toggle('pass-cell-wide', isPublic);
+
     const metrics = {
       cpu: { value: data.cpu.value, limits: data.thresholds.cpu },
       ram: { value: data.ram.percent, limits: data.thresholds.ram },
@@ -265,8 +320,9 @@
       }
     }
 
-    rowOf('cpu').querySelector('[data-detail]').textContent =
-      `${data.cpu.cores} cores · load ${data.host.loadavg.map((n) => n.toFixed(2)).join(' / ')}`;
+    rowOf('cpu').querySelector('[data-detail]').textContent = !isPublic && Array.isArray(data.host.loadavg)
+      ? `${data.cpu.cores} cores · load ${data.host.loadavg.map((n) => n.toFixed(2)).join(' / ')}`
+      : `${data.cpu.cores} cores`;
     rowOf('ram').querySelector('[data-detail]').textContent =
       `${fmtBytes(data.ram.used)} / ${fmtBytes(data.ram.total)} · ${fmtBytes(data.ram.free)} available`;
     rowOf('swap').querySelector('[data-detail]').textContent = data.swap.used === 0
@@ -296,12 +352,17 @@
       gwUptime.dataset.state = 'high';
       gwAlert.hidden = false;
       gwAlert.dataset.state = 'high';
-      gwAlertDetail.textContent = gw.detail;
-      gwAlertAction.textContent = '';
-      gwAlertAction.append('Start it with ');
-      const code = document.createElement('code');
-      code.textContent = 'hermes gateway start';
-      gwAlertAction.append(code, '.');
+      if (isPublic) {
+        gwAlertDetail.textContent = 'Agent gateway is currently unavailable.';
+        gwAlertAction.textContent = 'Sign in to inspect status and restart.';
+      } else {
+        gwAlertDetail.textContent = gw.detail;
+        gwAlertAction.textContent = '';
+        gwAlertAction.append('Start it with ');
+        const code = document.createElement('code');
+        code.textContent = 'hermes gateway start';
+        gwAlertAction.append(code, '.');
+      }
     } else {
       gwBadge.textContent = 'CHECK';
       gwBadge.dataset.state = 'watch';
@@ -309,8 +370,8 @@
       gwUptime.dataset.state = 'watch';
       gwAlert.hidden = false;
       gwAlert.dataset.state = 'watch';
-      gwAlertDetail.textContent = gw.detail;
-      gwAlertAction.textContent = 'Check ~/.hermes/gateway.pid.';
+      gwAlertDetail.textContent = isPublic ? 'Agent gateway status requires attention.' : gw.detail;
+      gwAlertAction.textContent = isPublic ? 'Sign in for details.' : 'Check ~/.hermes/gateway.pid.';
     }
 
     function channelState(value) {
@@ -341,9 +402,11 @@
     byId('gw-whatsapp').textContent = wa.text;
     byId('gw-whatsapp').dataset.state = wa.state;
     byId('host-uptime').textContent = fmtDuration(data.uptime.seconds);
-    byId('host-load').textContent = data.host.loadavg.map((n) => n.toFixed(2)).join(' / ');
-    byId('host-platform').textContent = `${data.host.hostname} · ${data.host.platform}`;
-    byId('hostname').textContent = data.host.hostname;
+    if (!isPublic && Array.isArray(data.host.loadavg)) {
+      byId('host-load').textContent = data.host.loadavg.map((n) => n.toFixed(2)).join(' / ');
+      byId('host-platform').textContent = `${data.host.hostname} · ${data.host.platform}`;
+      byId('hostname').textContent = data.host.hostname;
+    }
     byId('stamp').textContent = `${clock.format(new Date(nowTs))} WIB`;
     byId('window-meta').textContent = formatWindowLabel(data, currentRange);
 
@@ -351,9 +414,14 @@
     const chWatch = channelVerdict(channels, 'watch');
 
     if (gw.state === 'stopped') {
-      setVerdict('Gateway is stopped. Run hermes gateway start to bring the agent back.', 'high');
+      setVerdict(
+        isPublic
+          ? 'Gateway is stopped. Sign in to inspect and restart.'
+          : 'Gateway is stopped. Run hermes gateway start to bring the agent back.',
+        'high',
+      );
     } else if (gw.state !== 'running') {
-      setVerdict(`Gateway status unclear: ${gw.detail}.`, 'watch');
+      setVerdict(isPublic ? 'Gateway status unclear. Sign in for details.' : `Gateway status unclear: ${gw.detail}.`, 'watch');
     } else if (worst.state === 'high') {
       setVerdict(`${LABELS[worst.key]} is high at ${worst.value}% (limit ${worst.high}%).`, 'high');
     } else if (chHigh) {
@@ -369,7 +437,7 @@
 
   async function poll() {
     try {
-      const res = await fetch('/api/stats', { cache: 'no-store' });
+      const res = await fetch('/api/stats', { credentials: 'same-origin', cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       latest = await res.json();
       render(latest);
@@ -419,6 +487,7 @@
     },
   };
 
+  bindTheme();
   poll();
   schedule();
 }());

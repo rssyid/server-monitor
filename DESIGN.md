@@ -227,15 +227,17 @@ Sharp technical geometry with a single `2px` border radius (`--radius`) on panel
 
 ## Components
 
-- **Top Shell Bar (`.topbar`)**: full-bleed matte-slate header containing `Server Monitor` imprint, hostname, WIB timestamp, Sign in / session controls, `aria-live="polite"` verdict line, and authenticated horizontal tab strip (`.top-nav`).
-- **Machine Pass (`.pass`)**: segmented status panel holding Gateway heading, optional quick `Restart` button, live status badge, uptime/state readout, conditional `.pass-alert` band, `<dl>` grid (`Telegram`, `WhatsApp`, `PID`, `Host uptime`, `Load avg`), and provenance footer.
+- **Top Shell Bar (`.topbar`)**: full-bleed matte-slate header containing `Server Monitor` imprint, authenticated hostname, WIB timestamp, Day/Night **Lamp Toggle** (`.btn-theme` with authored `14px` inline SVG lightbulb; rays on Day, unlit on Night), Sign in / session controls, `aria-live="polite"` verdict line, and authenticated 7-tab strip (`.top-nav`: `Overview`, `Apps`, `Hermes`, `Configs`, `Network`, `Ops`, `Audit`).
+- **Machine Pass (`.pass`)**: segmented status panel holding Gateway heading, optional quick `Restart` button, live status badge, uptime/state readout, conditional `.pass-alert` band, `<dl>` grid (`Telegram`, `WhatsApp`, `Host uptime`, plus authenticated-only `PID`, `Load avg`, and provenance footer).
 - **Live Metric Board (`.board`)**: fixed-column table-like panel displaying `CPU`, `Memory`, `Swap`, and `Disk` rows with inline sparklines and optional authenticated `5m / 1h / 24h / 7d` range switcher.
-- **Operator Boards (`.panel`, `.op-cols`, `.op-row`)**: fixed-column registries for Managed Apps, unlinked PM2/Caddy services, Caddy HTTP/TLS routes, listening ports, PM2 resource usage, deploys, and audit events.
-- **Buttons (`.btn`, `.btn-primary`, `.btn-danger`, `.btn-shell`, `.btn-sm`)**: sharp uppercase monospace controls with `1px` borders, `2px` radius, neutral slate/ink styling (`.btn-danger-solid` appears exclusively inside `#confirm-dialog`).
-- **Inline Console & Logs (`.console-panel`, `.log-view`)**: full-width matte-slate monospace terminal pane for SSE deploy streaming, PM2 logs, Hermes logs, and saved deploy logs.
+- **Operator Boards (`.panel`, `.op-cols`, `.op-row`)**: fixed-column registries for Managed Apps (desktop 1-row action group with `Deploy`, `Rollback`, `Restart`, `Stop`, `Logs`, `Edit`), unlinked PM2/Caddy services, clickable domain links (`.domain-link`), Caddy HTTP/TLS routes, listening ports, PM2 resource usage, command presets, cron jobs, deploys/rollbacks, watchdog history, and audit events.
+- **Watchdog Alert Strip (`.watchdog-strip`)**: conditional full-width alert band on Overview shown only while one or more watchdog alerts are active.
+- **Storage Breakdown Rows (`.storage-row`, `.storage-bar-track`)**: flat monochrome proportional bar chart using `--ink` fill inside `--surface-alt` track paired with tabular byte readouts and safe cleanup bar.
+- **Buttons (`.btn`, `.btn-primary`, `.btn-danger`, `.btn-shell`, `.btn-sm`, `.btn-theme`)**: sharp uppercase monospace controls with `1px` borders, `2px` radius, neutral slate/ink styling (`.btn-danger-solid` appears exclusively inside `#confirm-dialog`).
+- **Inline Console, Live Logs & Filter Toolbar (`.console-panel`, `.log-toolbar`, `.log-view`)**: full-width matte-slate monospace terminal pane for SSE deploy/rollback/provision/ops streaming and live-followed PM2/Hermes logs with inline text filtering and line counts.
 - **Config Editor (`.config-split`, `.env-row`, `.code-textarea`)**: allowlisted file list paired with structured Key/Value (secrets masked by default) and Raw editing modes plus `.bak` snapshot list.
-- **Status Badge (`.badge`)**: uppercase monospace chip (`2px` radius, `min-width: 68px`, `padding: 4px 8px`, 1px border) paired with explicit text (`OK`, `IDLE`, `WATCH`, `HIGH`, `RUNNING`, `STOPPED`, `CHECK`, `ONLINE`, `DEPLOYING`).
-- **5-Minute / Multi-Range Sparkline (`.spark`, `.spark-net`)**: inline SVG anchored to server `data.ts`, dashed `HIGH` threshold line, `1.5px` trace stroke (solid RX / dashed TX on network throughput), and onset marker with timestamp.
+- **Status Badge (`.badge`)**: uppercase monospace chip (`2px` radius, `min-width: 68px`, `padding: 4px 8px`, 1px border) paired with explicit text (`OK`, `IDLE`, `WATCH`, `HIGH`, `RUNNING`, `STOPPED`, `CHECK`, `ONLINE`, `DEPLOYING`, `ACTIVE`, `PAUSED`, `ALERT`, `RECOVERED`).
+- **5-Minute / Multi-Range Sparkline (`.spark`, `.spark-net`)**: inline SVG anchored to server `data.ts`, dashed `HIGH` threshold line, `1.5px` trace stroke (solid RX / dashed TX on network throughput), and onset marker with haloed timestamp.
 - **Native Dialogs (`dialog.cc-dialog`)**: flat hairline modals used strictly for Sign-in and destructive/mutating confirmations.
 
 ## Do's and Don'ts
@@ -244,11 +246,11 @@ Sharp technical geometry with a single `2px` border radius (`--radius`) on panel
 - **Do** keep all functional labels, badges, captions, buttons, and SVG annotations at `11px` or larger.
 - **Do** pair every color state with explicit text so meaning never relies on color alone.
 - **Do** use `data.ts` (server clock) for sparkline X-axes so browser clock drift cannot shift readings.
-- **Do** maintain WCAG AA contrast (`≥ 4.5:1`) in both light and dark modes, tinting muted text on dark slate from slate (`#9aa8b8`).
-- **Do** keep routine forms and live streaming consoles inline rather than stacking modals.
+- **Do** maintain WCAG AA contrast (`≥ 4.5:1`) in both Day and Night modes, supporting both OS `prefers-color-scheme` and explicit `data-theme` lamp toggle without FOUC.
+- **Do** keep routine forms, wizards, rollback pickers, and live streaming consoles inline rather than stacking modals.
 
 ### Don't:
-- **Don't** add shadows, gradients, rounded side-stripe bars, nested cards, eyebrow kickers, section numbers, or decorative icons/emojis.
+- **Don't** add shadows, gradients, rounded side-stripe bars, nested cards, eyebrow kickers, section numbers, or decorative icons/emojis (use authored crisp line SVGs only where requested, such as the Day/Night lamp button).
 - **Don't** put unverified claims or placeholder states in the UI; every status must trace to a real host check.
 - **Don't** add client frameworks, charting libraries, or build steps.
-- **Don't** unmask `.env` secret values by default.
+- **Don't** unmask `.env` or webhook secret values by default.

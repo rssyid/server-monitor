@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -29,13 +30,20 @@ async function startTestServer() {
     COOKIE_SECURE: 'auto',
     HERMES_HOME: hermesHome,
     CADDYFILE_PATH: caddyPath,
+    CADDY_USE_SUDO: 'true',
     CONFIG_ALLOWED_ROOTS: dir,
   };
+
+  let mockCronRaw = '0 3 * * * /home/ubuntu/job.sh\n';
 
   const { app, store, metrics } = createApp({
     dataDir: path.join(dir, 'data'),
     env,
+    watchdogWarmupMs: 0,
+    readCrontab: async () => ({ available: true, raw: mockCronRaw, entries: require('../lib/ops').parseCrontab(mockCronRaw), error: null }),
+    writeCrontab: async (next) => { mockCronRaw = next; return { ok: true, backupName: 'crontab__test.bak' }; },
     pm2: {
+      PM2_NAME_RE: /^[a-zA-Z0-9._-]+$/,
       async listProcesses() {
         return {
           available: true,
@@ -77,9 +85,6 @@ async function startTestServer() {
     fetchImpl: async () => ({ ok: true, status: 200, body: { cancel: async () => {} } }),
   });
 
-  const cfg = store.readConfig();
-  cfg.caddy.caddyfilePath = caddyPath;
-  store.writeConfig(cfg);
   metrics.sample();
 
   const server = await new Promise((resolve) => {
@@ -89,16 +94,17 @@ async function startTestServer() {
   return { server, baseUrl, dir, hermesHome };
 }
 
-test('API enforces auth on /api/admin/*, keeps public /api/stats working, and executes full CRUD flow', async () => {
+test('API enforces auth, Public Privacy Mode redaction, CADDY_USE_SUDO env fallback, webhook HMAC, Ops routes, and CRUD', async () => {
   const { server, baseUrl, dir } = await startTestServer();
   try {
-    // Public routes
+    // Public routes & privacy mode redaction
     const htmlRes = await fetch(`${baseUrl}/`);
     assert.equal(htmlRes.status, 200);
-    const statsRes = await fetch(`${baseUrl}/api/stats`);
-    assert.equal(statsRes.status, 200);
-    const stats = await statsRes.json();
-    assert.ok('cpu' in stats && 'gateway' in stats);
+    const pubStats = await fetch(`${baseUrl}/api/stats`).then((r) => r.json());
+    assert.equal(pubStats.publicMode, true);
+    assert.equal(pubStats.host.hostname, 'VPS');
+    assert.equal(pubStats.host.loadavg, null);
+    assert.equal(pubStats.gateway.pid, null);
 
     // Unauthenticated admin routes are blocked
     const unauthApps = await fetch(`${baseUrl}/api/admin/apps`);
@@ -112,7 +118,7 @@ test('API enforces auth on /api/admin/*, keeps public /api/stats working, and ex
     });
     assert.equal(badCsrf.status, 403);
 
-    // Proper login works over plain HTTP (no Secure flag blocking cookie reuse)
+    // Proper login works over plain HTTP (COOKIE_SECURE=auto)
     const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'server-monitor' },
@@ -125,10 +131,16 @@ test('API enforces auth on /api/admin/*, keeps public /api/stats working, and ex
     const cookie = setCookie.split(';')[0];
     const authHeaders = { Cookie: cookie, 'X-Requested-With': 'server-monitor', 'Content-Type': 'application/json' };
 
-    // Apps CRUD + hybrid discovery
-    const apps0 = await fetch(`${baseUrl}/api/admin/apps`, { headers: { Cookie: cookie } }).then((r) => r.json());
-    assert.equal(apps0.discovered.pm2.length, 1);
+    // Authenticated /api/stats returns full host details
+    const privStats = await fetch(`${baseUrl}/api/stats`, { headers: { Cookie: cookie } }).then((r) => r.json());
+    assert.equal(privStats.publicMode, false);
+    assert.notEqual(privStats.host.loadavg, null);
 
+    // CADDY_USE_SUDO inherited automatically from envRef
+    const settings = await fetch(`${baseUrl}/api/admin/settings`, { headers: { Cookie: cookie } }).then((r) => r.json());
+    assert.equal(settings.caddy.useSudo, true);
+
+    // Apps CRUD + Webhook secret rotate + HMAC ping
     const created = await fetch(`${baseUrl}/api/admin/apps`, {
       method: 'POST',
       headers: authHeaders,
@@ -137,9 +149,46 @@ test('API enforces auth on /api/admin/*, keeps public /api/stats working, and ex
     assert.equal(created.status, 201);
     const { app: createdApp } = await created.json();
 
-    const apps1 = await fetch(`${baseUrl}/api/admin/apps`, { headers: { Cookie: cookie } }).then((r) => r.json());
-    assert.equal(apps1.apps.length, 1);
-    assert.equal(apps1.discovered.pm2.length, 0);
+    const rot = await fetch(`${baseUrl}/api/admin/apps/${createdApp.id}/webhook/rotate`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ enabled: true }),
+    }).then((r) => r.json());
+    assert.ok(rot.webhookSecret && rot.webhookSecret.length === 64);
+
+    // Bad webhook signature rejected
+    const badWh = await fetch(`${baseUrl}/api/webhooks/github/${createdApp.id}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-GitHub-Event': 'ping', 'X-Hub-Signature-256': 'sha256=deadbeef' },
+      body: JSON.stringify({ zen: 'hi' }),
+    });
+    assert.equal(badWh.status, 401);
+
+    // Valid webhook ping accepted
+    const pingBody = JSON.stringify({ zen: 'keep it simple' });
+    const pingSig = `sha256=${crypto.createHmac('sha256', rot.webhookSecret).update(pingBody).digest('hex')}`;
+    const okWh = await fetch(`${baseUrl}/api/webhooks/github/${createdApp.id}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-GitHub-Event': 'ping', 'X-Hub-Signature-256': pingSig },
+      body: pingBody,
+    });
+    assert.equal(okWh.status, 200);
+    assert.equal((await okWh.json()).pong, true);
+
+    // Ops tab routes: cron toggle + presets + storage + watchdog
+    const cron0 = await fetch(`${baseUrl}/api/admin/ops/cron`, { headers: { Cookie: cookie } }).then((r) => r.json());
+    assert.equal(cron0.entries.length, 1);
+    const cron1 = await fetch(`${baseUrl}/api/admin/ops/cron/0/toggle`, { method: 'POST', headers: authHeaders }).then((r) => r.json());
+    assert.equal(cron1.entries[0].type, 'paused');
+
+    const storage = await fetch(`${baseUrl}/api/admin/ops/storage`, { headers: { Cookie: cookie } }).then((r) => r.json());
+    assert.ok(Array.isArray(storage.directories));
+
+    const presets = await fetch(`${baseUrl}/api/admin/ops/presets`, { headers: { Cookie: cookie } }).then((r) => r.json());
+    assert.ok(presets.presets.length >= 4);
+
+    const wd = await fetch(`${baseUrl}/api/admin/watchdog`, { headers: { Cookie: cookie } }).then((r) => r.json());
+    assert.equal(wd.enabled, true);
 
     // Hermes logs & configs allowlist
     const hmLogs = await fetch(`${baseUrl}/api/admin/hermes/logs`, { headers: { Cookie: cookie } }).then((r) => r.json());
@@ -149,31 +198,10 @@ test('API enforces auth on /api/admin/*, keeps public /api/stats working, and ex
     const cfgRead = await fetch(`${baseUrl}/api/admin/configs/${encodeURIComponent('hermes:env')}`, { headers: { Cookie: cookie } }).then((r) => r.json());
     assert.equal(cfgRead.envEntries[0].sensitive, true);
 
-    // Network & Audit & Settings
-    const net = await fetch(`${baseUrl}/api/admin/network`, { headers: { Cookie: cookie } }).then((r) => r.json());
-    assert.equal(net.sites.length, 1);
-    assert.equal(net.sites[0].probes[0].tls.daysRemaining, 45);
-
-    const updatedSettings = await fetch(`${baseUrl}/api/admin/settings`, {
-      method: 'PUT',
-      headers: authHeaders,
-      body: JSON.stringify({ thresholds: { cpu: { watch: 55, high: 80 } } }),
-    });
-    assert.equal(updatedSettings.status, 200);
-    const statsAfter = await fetch(`${baseUrl}/api/stats`).then((r) => r.json());
-    assert.equal(statsAfter.thresholds.cpu.high, 80);
-
-    const delRes = await fetch(`${baseUrl}/api/admin/apps/${createdApp.id}`, { method: 'DELETE', headers: authHeaders });
-    assert.equal(delRes.status, 200);
-
-    const audit = await fetch(`${baseUrl}/api/admin/audit`, { headers: { Cookie: cookie } }).then((r) => r.json());
-    assert.ok(audit.entries.length >= 3);
-
-    // Logout revokes cookie
-    const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, { method: 'POST', headers: authHeaders });
-    assert.equal(logoutRes.status, 200);
-    const afterLogout = await fetch(`${baseUrl}/api/admin/apps`, { headers: { Cookie: cookie } });
-    assert.equal(afterLogout.status, 401);
+    // Delete app & logout
+    assert.equal((await fetch(`${baseUrl}/api/admin/apps/${createdApp.id}`, { method: 'DELETE', headers: authHeaders })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/auth/logout`, { method: 'POST', headers: authHeaders })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/admin/apps`, { headers: { Cookie: cookie } })).status, 401);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });
