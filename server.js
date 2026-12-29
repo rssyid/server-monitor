@@ -6,11 +6,25 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
-const { loadEnv } = require('./lib/env');
-loadEnv(path.join(__dirname, '.env'));
+const { loadEnv, upsertEnvVars } = require('./lib/env');
+const DEFAULT_ENV_PATH = path.join(__dirname, '.env');
+loadEnv(DEFAULT_ENV_PATH);
 
 const { createStore, clampThresholdPair, DEFAULT_THRESHOLDS, DEFAULT_WATCHDOG, DEFAULT_PRESETS } = require('./lib/store');
-const { createAuth } = require('./lib/auth');
+const { createAuth, hashPassword } = require('./lib/auth');
+const {
+  securityHeadersMiddleware,
+  createIpAllowlistMiddleware,
+  createRateLimiter,
+  createReplayGuard,
+  validateProbeTarget,
+  encryptSecret,
+  decryptSecret,
+  evaluateSecurityPosture,
+  parseAllowedIps,
+} = require('./lib/security');
+const totp = require('./lib/totp');
+const { renderQrSvg } = require('./lib/qr');
 const {
   SAMPLE_MS,
   calcCpuPercent,
@@ -29,12 +43,14 @@ const {
 } = require('./lib/deploy');
 const { createNotifier } = require('./lib/notify');
 const { createWatchdog } = require('./lib/watchdog');
+const { createBot } = require('./lib/bot');
 const wizard = require('./lib/wizard');
 const { streamFileTail } = require('./lib/logs');
 const ops = require('./lib/ops');
 
 const APP_ID_RE = /^[a-z0-9][a-z0-9._-]{0,48}$/;
 const BRANCH_RE = /^[a-zA-Z0-9._/-]{1,80}$/;
+const UNSAFE_BIN_RE = /[;&|$`<>\\\r\n\0]/;
 
 function slugifyAppId(name) {
   const base = String(name || '')
@@ -70,7 +86,7 @@ function redactPublicStats(data) {
   };
 }
 
-function validateAppInput(body, { existingId = null, existingApp = null } = {}) {
+function validateAppInput(body, { existingId = null, existingApp = null, allowedRoots = null } = {}) {
   const name = String(body?.name || '').trim();
   if (!name || name.length > 80) return { error: 'App name is required (max 80 chars).' };
 
@@ -94,17 +110,16 @@ function validateAppInput(body, { existingId = null, existingApp = null } = {}) 
 
   const healthUrl = String(body?.healthUrl || '').trim();
   if (healthUrl) {
-    try {
-      const parsed = new URL(healthUrl);
-      if (!['http:', 'https:'].includes(parsed.protocol)) {
-        return { error: 'Health URL must start with http:// or https://.' };
-      }
-    } catch {
-      return { error: 'Health URL is not a valid URL.' };
+    const check = validateProbeTarget(healthUrl);
+    if (!check.ok) {
+      return { error: `Invalid health URL: ${check.error}` };
     }
   }
 
   const repoPath = String(body?.repoPath || '').trim();
+  if (repoPath && allowedRoots && allowedRoots.length > 0 && !configs.isPathWithinRoots(repoPath, allowedRoots)) {
+    return { error: `Repository path "${repoPath}" is outside CONFIG_ALLOWED_ROOTS (${allowedRoots.join(', ')}).` };
+  }
   const buildCommand = String(body?.buildCommand || '').trim().slice(0, 400);
   const restartCommand = String(body?.restartCommand || '').trim().slice(0, 400);
   const caddyDomain = String(body?.caddyDomain || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
@@ -183,15 +198,76 @@ function createApp(options = {}) {
     fetchImpl: options.fetchImpl,
   });
 
+  const envPath = options.envPath || DEFAULT_ENV_PATH;
   const watchdog = options.watchdog || createWatchdog({
     store,
     pm2: pm2Svc,
+    hermes: hermesSvc,
     caddy: caddySvc,
     prober,
     notify,
     envRef,
     warmupMs: options.watchdogWarmupMs ?? 15000,
   });
+
+  const bot = options.bot || createBot({
+    store,
+    envRef,
+    metrics,
+    pm2: pm2Svc,
+    hermes: hermesSvc,
+    caddy: caddySvc,
+    prober,
+    deployManager,
+    watchdog,
+    auth,
+    notify,
+    ops,
+  });
+
+  const pendingTotpSetups = new Map(); // sessionId -> { secret, expiresAt }
+  const ipAllowlist = createIpAllowlistMiddleware({ envRef, auth, store, notify });
+  const publicStatsLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 120, maxKeys: 5000 });
+  const githubWhLimiter = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 30, maxKeys: 2000 });
+  const telegramWhLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 120, maxKeys: 2000 });
+  const adminMutateLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 60, maxKeys: 2000 });
+  const githubReplayGuard = createReplayGuard({ ttlMs: 15 * 60 * 1000, maxEntries: 2000 });
+
+  function getTotpState() {
+    return store.readConfig().security?.totp || { enabled: false, secretEnc: '', recoveryHashes: [], enabledAt: null, lastUsedStep: null };
+  }
+
+  function verifyTotpOrRecovery(codeInput, recoveryInput) {
+    const cfg = store.readConfig();
+    const state = cfg.security?.totp || {};
+    if (!state.enabled || !state.secretEnc) return { valid: false, error: 'TOTP not enabled.' };
+    const keyMaterial = auth.getSessionSecret();
+    const secret = decryptSecret(state.secretEnc, keyMaterial);
+
+    const code = String(codeInput || '').replace(/\s+/g, '');
+    if (code && /^\d{6}$/.test(code) && secret) {
+      const check = totp.verifyTotp(secret, code, { lastUsedStep: state.lastUsedStep });
+      if (check.valid) {
+        cfg.security.totp.lastUsedStep = check.step;
+        store.writeConfig(cfg);
+        return { valid: true, usedRecovery: false };
+      }
+      if (check.replayed) {
+        return { valid: false, error: 'That 2FA code was already used. Wait for the next code.' };
+      }
+    }
+
+    const rec = String(recoveryInput || codeInput || '').trim();
+    if (rec && /^[a-zA-Z0-9-]{8,12}$/.test(rec) && !/^\d{6}$/.test(rec)) {
+      const checkRec = totp.consumeRecoveryCode(rec, state.recoveryHashes || [], keyMaterial);
+      if (checkRec.valid) {
+        cfg.security.totp.recoveryHashes = checkRec.remainingHashes;
+        store.writeConfig(cfg);
+        return { valid: true, usedRecovery: true, remainingRecovery: checkRec.remainingHashes.length };
+      }
+    }
+    return { valid: false, error: 'Invalid 2FA verification code.' };
+  }
 
   const app = express();
   if (String(envRef.TRUST_PROXY || '').toLowerCase() === 'true') {
@@ -205,17 +281,12 @@ function createApp(options = {}) {
     },
   }));
 
-  app.use((req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'same-origin');
-    res.setHeader('X-Frame-Options', 'DENY');
-    next();
-  });
+  app.use(securityHeadersMiddleware(auth));
 
   app.use(express.static(path.join(__dirname, 'public'), { maxAge: 0, etag: false }));
 
   // ── Public health endpoint (redacted when unauthenticated) ───────────────
-  app.get('/api/stats', (req, res) => {
+  app.get('/api/stats', publicStatsLimiter.middleware((req) => auth.getClientIp(req)), (req, res) => {
     res.set('Cache-Control', 'no-store');
     const data = metrics.payload();
     const session = auth.getSession(req);
@@ -225,8 +296,32 @@ function createApp(options = {}) {
     return res.json({ ...data, publicMode: false });
   });
 
-  // ── GitHub Auto-Deploy Webhook (HMAC-SHA256 authenticated) ───────────────
-  app.post('/api/webhooks/github/:appId', (req, res) => {
+  // ── Telegram Bot Webhook (Secret-Token authenticated) ────────────────────
+  app.post('/api/webhooks/telegram', telegramWhLimiter.middleware((req) => auth.getClientIp(req)), async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const botCfg = store.readConfig().bot || {};
+    if (!botCfg.enabled || botCfg.mode !== 'webhook') {
+      return res.status(404).json({ error: 'Telegram webhook mode is not enabled.' });
+    }
+    const headerSecret = req.get('x-telegram-bot-api-secret-token') || '';
+    if (!bot.verifyWebhookSecret(headerSecret)) {
+      store.writeAudit({
+        actor: 'telegram-webhook',
+        ip: auth.getClientIp(req),
+        action: 'bot.webhook_reject',
+        target: 'telegram',
+        status: 'failed',
+        detail: 'Invalid X-Telegram-Bot-Api-Secret-Token',
+      });
+      return res.status(401).json({ error: 'Invalid Telegram webhook secret.' });
+    }
+    res.json({ ok: true });
+    bot.handleUpdate(req.body).catch(() => {});
+    return undefined;
+  });
+
+  // ── GitHub Auto-Deploy Webhook (HMAC-SHA256 + Replay Guard) ──────────────
+  app.post('/api/webhooks/github/:appId', githubWhLimiter.middleware((req) => auth.getClientIp(req)), (req, res) => {
     res.set('Cache-Control', 'no-store');
     const cfg = store.readConfig();
     const targetApp = cfg.apps.find((a) => a.id === req.params.appId);
@@ -246,6 +341,19 @@ function createApp(options = {}) {
         detail: 'Invalid HMAC-SHA256 signature',
       });
       return res.status(401).json({ error: 'Invalid webhook signature.' });
+    }
+
+    const deliveryId = String(req.get('x-github-delivery') || '').trim();
+    if (deliveryId && githubReplayGuard.seenOrRecord(`${targetApp.id}:${deliveryId}`)) {
+      store.writeAudit({
+        actor: 'github-webhook',
+        ip,
+        action: 'webhook.replay',
+        target: targetApp.name,
+        status: 'blocked',
+        detail: `Duplicate delivery ${deliveryId.slice(0, 48)}`,
+      });
+      return res.status(409).json({ error: 'Duplicate webhook delivery rejected.' });
     }
 
     const event = String(req.get('x-github-event') || '').toLowerCase();
@@ -278,16 +386,35 @@ function createApp(options = {}) {
     res.set('Cache-Control', 'no-store');
     const session = auth.getSession(req);
     const httpWarning = !auth.isHttpsRequest(req) && !auth.isLocalHost(req);
+    const totpEnabled = Boolean(getTotpState().enabled);
     res.json({
       authenticated: Boolean(session),
       username: session ? session.username : null,
       configured: auth.isConfigured(),
       httpWarning,
+      totpEnabled,
+      csrfToken: session ? session.csrfToken : null,
       sessionExpiresAt: session ? session.expiresAt : null,
     });
   });
 
-  app.post('/api/auth/login', auth.requireCsrf, (req, res) => {
+  function issueLoginSession(req, res, { username, ip, userAgent, via = 'password' }) {
+    const { token, csrfToken, expiresAt, isNewIp } = auth.createSession({ username, ip, userAgent });
+    auth.setSessionCookie(req, res, token, Math.floor(auth.getSessionTtlMs() / 1000));
+    store.writeAudit({ actor: username, ip, action: 'auth.login', target: 'console', status: 'ok', detail: `Signed in (${via})` });
+    if (isNewIp && store.readConfig().notifications?.onLoginNewIp !== false) {
+      notify.notifySecurity('Login from new IP address', [
+        `User: ${username}`,
+        `IP: ${ip}`,
+        `UA: ${String(userAgent || '').slice(0, 100)}`,
+      ], {
+        inline_keyboard: [[{ text: 'Revoke All Sessions', callback_data: 'bot:act:security:revoke-all' }]],
+      }).catch(() => {});
+    }
+    return { authenticated: true, username, csrfToken, sessionExpiresAt: expiresAt, isNewIp };
+  }
+
+  app.post('/api/auth/login', ipAllowlist, auth.requireCsrf, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const ip = auth.getClientIp(req);
     if (!auth.isConfigured()) {
@@ -306,7 +433,8 @@ function createApp(options = {}) {
 
     const username = String(req.body?.username || '').trim();
     const password = String(req.body?.password || '');
-    if (!auth.verifyCredentials(username, password)) {
+    const ok = await auth.verifyCredentialsAsync(username, password);
+    if (!ok) {
       const fail = auth.recordLoginFailure(ip);
       store.writeAudit({
         actor: username || 'unknown',
@@ -317,6 +445,11 @@ function createApp(options = {}) {
         detail: `Failed attempt (${fail.failures}/5)`,
       });
       if (fail.locked) {
+        notify.notifySecurity('Login locked after 5 failed attempts', [
+          `IP: ${ip}`,
+          `Username tried: ${username || 'unknown'}`,
+          'Lock duration: 15 minutes',
+        ]).catch(() => {});
         res.set('Retry-After', String(fail.retryAfterSec));
         return res.status(429).json({
           error: 'Too many failed sign-in attempts. Account login locked for 15 minutes.',
@@ -327,14 +460,49 @@ function createApp(options = {}) {
     }
 
     auth.clearLoginFailures(ip);
-    const { token, expiresAt } = auth.createSession({
-      username,
+    const userAgent = req.get('user-agent') || '';
+
+    if (getTotpState().enabled) {
+      const inlineTotp = String(req.body?.totpCode || '').trim();
+      const inlineRecovery = String(req.body?.recoveryCode || '').trim();
+      if (!inlineTotp && !inlineRecovery) {
+        const ch = auth.createTotpChallenge({ username, ip, userAgent });
+        return res.json({ requiresTotp: true, challengeToken: ch.challengeToken, expiresAt: ch.expiresAt });
+      }
+      const verified = verifyTotpOrRecovery(inlineTotp, inlineRecovery);
+      if (!verified.valid) {
+        store.writeAudit({ actor: username, ip, action: 'auth.totp', target: 'console', status: 'failed', detail: verified.error });
+        return res.status(401).json({ error: verified.error });
+      }
+      return res.json(issueLoginSession(req, res, { username, ip, userAgent, via: verified.usedRecovery ? 'password+recovery' : 'password+totp' }));
+    }
+
+    return res.json(issueLoginSession(req, res, { username, ip, userAgent, via: 'password' }));
+  });
+
+  app.post('/api/auth/verify-totp', ipAllowlist, auth.requireCsrf, (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const ip = auth.getClientIp(req);
+    const challengeToken = String(req.body?.challengeToken || '');
+    const peek = auth.peekTotpChallenge(challengeToken, ip);
+    if (!peek.ok) {
+      return res.status(401).json({ error: peek.error });
+    }
+    const verified = verifyTotpOrRecovery(req.body?.code || req.body?.totpCode, req.body?.recoveryCode);
+    if (!verified.valid) {
+      auth.recordTotpChallengeFailure(challengeToken);
+      store.writeAudit({ actor: peek.challenge.username, ip, action: 'auth.totp', target: 'console', status: 'failed', detail: verified.error });
+      return res.status(401).json({ error: verified.error });
+    }
+    auth.consumeTotpChallenge(challengeToken);
+    const payloadOut = issueLoginSession(req, res, {
+      username: peek.challenge.username,
       ip,
-      userAgent: req.get('user-agent') || '',
+      userAgent: peek.challenge.userAgent,
+      via: verified.usedRecovery ? 'password+recovery' : 'password+totp',
     });
-    auth.setSessionCookie(req, res, token, Math.floor(auth.getSessionTtlMs() / 1000));
-    store.writeAudit({ actor: username, ip, action: 'auth.login', target: 'console', status: 'ok', detail: 'Signed in' });
-    return res.json({ authenticated: true, username, sessionExpiresAt: expiresAt });
+    if (verified.usedRecovery) payloadOut.remainingRecovery = verified.remainingRecovery;
+    return res.json(payloadOut);
   });
 
   app.post('/api/auth/logout', auth.requireCsrf, (req, res) => {
@@ -354,8 +522,14 @@ function createApp(options = {}) {
     res.set('Cache-Control', 'no-store');
     next();
   });
+  admin.use(ipAllowlist);
   admin.use(auth.requireAuth);
   admin.use(auth.requireCsrf);
+  admin.use((req, res, next) => {
+    const m = String(req.method || 'GET').toUpperCase();
+    if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return next();
+    return adminMutateLimiter.middleware((r) => `${r.session.id}`)(req, res, next);
+  });
 
   admin.post('/logout-all', (req, res) => {
     auth.destroyAllSessions();
@@ -463,7 +637,7 @@ function createApp(options = {}) {
   });
 
   admin.post('/apps', (req, res) => {
-    const { app: nextApp, error } = validateAppInput(req.body);
+    const { app: nextApp, error } = validateAppInput(req.body, { allowedRoots: getAllowedRoots() });
     if (error) return res.status(400).json({ error });
 
     const cfg = store.readConfig();
@@ -484,7 +658,7 @@ function createApp(options = {}) {
     if (idx === -1) return res.status(404).json({ error: 'App not found.' });
 
     const existing = cfg.apps[idx];
-    const { app: nextApp, error } = validateAppInput(req.body, { existingId: req.params.id, existingApp: existing });
+    const { app: nextApp, error } = validateAppInput(req.body, { existingId: req.params.id, existingApp: existing, allowedRoots: getAllowedRoots() });
     if (error) return res.status(400).json({ error });
 
     const record = {
@@ -513,6 +687,14 @@ function createApp(options = {}) {
     const cfg = store.readConfig();
     const item = cfg.apps.find((a) => a.id === req.params.id);
     if (!item) return res.status(404).json({ error: 'App not found.' });
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'app.webhook_secret_reveal',
+      target: item.name,
+      status: 'ok',
+      detail: `id=${item.id}`,
+    });
     res.json({
       appId: item.id,
       webhookEnabled: Boolean(item.webhookEnabled),
@@ -743,14 +925,44 @@ function createApp(options = {}) {
 
   admin.get('/configs/:id', (req, res) => {
     const cfg = store.readConfig();
+    const revealSecrets = req.query.reveal === '1' || req.query.reveal === 'true';
     const result = configs.readConfigFile(req.params.id, {
       store,
       config: cfg,
       hermesHome: getHermesHome(),
       allowedRoots: getAllowedRoots(),
-    });
+    }, { revealSecrets });
     if (!result.ok) return res.status(result.status).json({ error: result.error });
+    if (revealSecrets && result.meta.kind === 'env') {
+      store.writeAudit({
+        actor: req.session.username,
+        ip: auth.getClientIp(req),
+        action: 'config.reveal_secrets',
+        target: req.params.id,
+        status: 'ok',
+        detail: result.meta.label,
+      });
+    }
     return res.json(result);
+  });
+
+  admin.post('/configs/:id/diff', (req, res) => {
+    const cfg = store.readConfig();
+    const draft = req.body?.content;
+    if (typeof draft !== 'string') return res.status(400).json({ error: 'Content must be a string.' });
+    const revealSecrets = Boolean(req.body?.revealSecrets);
+    const current = configs.readConfigFile(req.params.id, {
+      store,
+      config: cfg,
+      hermesHome: getHermesHome(),
+      allowedRoots: getAllowedRoots(),
+    }, { revealSecrets });
+    if (!current.ok) return res.status(current.status).json({ error: current.error });
+    const comparableDraft = current.meta.kind === 'env' && !revealSecrets
+      ? configs.redactEnvContent(draft)
+      : draft;
+    const diff = configs.computeLineDiff(current.content || '', comparableDraft);
+    return res.json({ ok: true, label: current.meta.label, exists: current.exists, ...diff });
   });
 
   admin.put('/configs/:id', async (req, res) => {
@@ -1040,9 +1252,23 @@ function createApp(options = {}) {
     return res.status(202).json(out);
   });
 
-  // ── Watchdog Status & Manual SSL Check ───────────────────────────────────
+  // ── Watchdog Status, Snooze & Manual SSL Check ───────────────────────────
   admin.get('/watchdog', (req, res) => {
     res.json(watchdog.getStatus());
+  });
+
+  admin.post('/watchdog/snooze', (req, res) => {
+    const minutes = Math.max(0, Math.min(1440, Math.round(Number(req.body?.minutes) || 0)));
+    const until = minutes > 0 ? watchdog.snooze(minutes) : watchdog.clearSnooze();
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'watchdog.snooze',
+      target: minutes > 0 ? `${minutes}m` : 'resume',
+      status: 'ok',
+      detail: until > 0 ? `Muted until ${new Date(until).toISOString()}` : 'Alerts resumed',
+    });
+    return res.json({ ok: true, status: watchdog.getStatus() });
   });
 
   admin.post('/watchdog/check-ssl', async (req, res) => {
@@ -1050,11 +1276,263 @@ function createApp(options = {}) {
     res.json({ ...out, status: watchdog.getStatus() });
   });
 
-  // Audit & Settings
+  // ── Security Center (Posture, TOTP 2FA, Sessions, Password) ──────────────
+  admin.get('/security', (req, res) => {
+    const cfg = store.readConfig();
+    const tState = cfg.security?.totp || {};
+    const auditRecent = store.readNdjson('audit.ndjson', { limit: 200 }).reverse();
+    const securityEvents = auditRecent.filter((a) => (
+      String(a.action || '').startsWith('security.')
+      || String(a.action || '').startsWith('auth.')
+      || a.action === 'bot.unauthorized'
+      || a.action === 'webhook.reject'
+      || a.action === 'webhook.replay'
+      || a.action === 'config.reveal_secrets'
+      || a.action === 'app.webhook_secret_reveal'
+    )).slice(0, 30);
+
+    res.json({
+      posture: evaluateSecurityPosture({ req, auth, store, envRef, bot, envFilePath: envPath }),
+      totp: {
+        enabled: Boolean(tState.enabled),
+        enabledAt: tState.enabledAt || null,
+        recoveryRemaining: Array.isArray(tState.recoveryHashes) ? tState.recoveryHashes.length : 0,
+      },
+      sessions: auth.listSessions(req.session.id),
+      ipAllowlist: {
+        configured: Boolean(String(envRef.ADMIN_ALLOWED_IPS || '').trim()),
+        rulesCount: parseAllowedIps(String(envRef.ADMIN_ALLOWED_IPS || '')).length,
+      },
+      idleTimeoutMin: cfg.security?.idleTimeoutMin ?? 480,
+      bot: bot.getStatus(),
+      watchdog: watchdog.getStatus(),
+      securityEvents,
+    });
+  });
+
+  admin.post('/security/totp/setup', (req, res) => {
+    const current = getTotpState();
+    if (current.enabled) {
+      return res.status(409).json({ error: 'TOTP 2FA is already enabled. Disable it first to re-enroll.' });
+    }
+    const secret = totp.generateSecret(20);
+    const account = auth.getAdminUsername();
+    const otpauthUri = totp.buildOtpAuthUri({ issuer: 'Server Monitor', account, secret });
+    const qrSvg = renderQrSvg(otpauthUri, { size: 180, quietZone: 4 });
+    pendingTotpSetups.set(req.session.id, { secret, expiresAt: Date.now() + 10 * 60 * 1000 });
+    return res.json({ secret, otpauthUri, qrSvg, expiresInSec: 600 });
+  });
+
+  admin.post('/security/totp/confirm', (req, res) => {
+    const pending = pendingTotpSetups.get(req.session.id);
+    if (!pending || Date.now() >= pending.expiresAt) {
+      pendingTotpSetups.delete(req.session.id);
+      return res.status(400).json({ error: 'TOTP setup expired. Generate a new QR code and try again.' });
+    }
+    const code = String(req.body?.code || '').trim();
+    const check = totp.verifyTotp(pending.secret, code);
+    if (!check.valid) {
+      return res.status(400).json({ error: 'Invalid 6-digit code. Check your device clock and try again.' });
+    }
+    const keyMaterial = auth.getSessionSecret();
+    const secretEnc = encryptSecret(pending.secret, keyMaterial);
+    const { codes, hashes } = totp.generateRecoveryCodes(8, keyMaterial);
+    const cfg = store.readConfig();
+    cfg.security.totp = {
+      enabled: true,
+      secretEnc,
+      recoveryHashes: hashes,
+      enabledAt: Date.now(),
+      lastUsedStep: check.step,
+    };
+    store.writeConfig(cfg);
+    pendingTotpSetups.delete(req.session.id);
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'security.totp_enable',
+      target: 'totp',
+      status: 'ok',
+      detail: 'TOTP 2FA enabled (8 recovery codes generated)',
+    });
+    notify.notifySecurity('TOTP 2FA enabled', [`Actor: ${req.session.username}`, `IP: ${auth.getClientIp(req)}`]).catch(() => {});
+    return res.json({ ok: true, recoveryCodes: codes });
+  });
+
+  admin.post('/security/totp/disable', async (req, res) => {
+    const password = String(req.body?.password || '');
+    const code = String(req.body?.code || '');
+    const passOk = await auth.verifyCredentialsAsync(req.session.username, password);
+    if (!passOk) {
+      return res.status(401).json({ error: 'Current password is incorrect.' });
+    }
+    const tState = getTotpState();
+    if (!tState.enabled) {
+      return res.json({ ok: true, alreadyDisabled: true });
+    }
+    const verified = verifyTotpOrRecovery(code, code);
+    if (!verified.valid) {
+      return res.status(401).json({ error: verified.error || 'Valid 2FA or recovery code required.' });
+    }
+    const cfg = store.readConfig();
+    cfg.security.totp = { enabled: false, secretEnc: '', recoveryHashes: [], enabledAt: null, lastUsedStep: null };
+    store.writeConfig(cfg);
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'security.totp_disable',
+      target: 'totp',
+      status: 'ok',
+      detail: 'TOTP 2FA disabled',
+    });
+    notify.notifySecurity('TOTP 2FA disabled', [`Actor: ${req.session.username}`, `IP: ${auth.getClientIp(req)}`]).catch(() => {});
+    return res.json({ ok: true });
+  });
+
+  admin.post('/security/password', async (req, res) => {
+    const currentPassword = String(req.body?.currentPassword || '');
+    const newPassword = String(req.body?.newPassword || '');
+    const code = String(req.body?.code || '');
+    if (newPassword.length < 10) {
+      return res.status(400).json({ error: 'New password must be at least 10 characters long.' });
+    }
+    const passOk = await auth.verifyCredentialsAsync(req.session.username, currentPassword);
+    if (!passOk) {
+      return res.status(401).json({ error: 'Current password is incorrect.' });
+    }
+    if (getTotpState().enabled) {
+      const verified = verifyTotpOrRecovery(code, code);
+      if (!verified.valid) {
+        return res.status(401).json({ error: verified.error || '2FA code required to change password.' });
+      }
+    }
+    const nextHash = hashPassword(newPassword);
+    try {
+      upsertEnvVars(envPath, { ADMIN_PASSWORD_HASH: nextHash });
+      envRef.ADMIN_PASSWORD_HASH = nextHash;
+    } catch (err) {
+      return res.status(500).json({ error: `Could not update .env: ${err.message}` });
+    }
+    const revoked = auth.revokeOtherSessions(req.session.id);
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'security.password_change',
+      target: 'admin',
+      status: 'ok',
+      detail: `Password changed (${revoked} other session(s) revoked)`,
+    });
+    notify.notifySecurity('Admin password changed', [
+      `Actor: ${req.session.username}`,
+      `IP: ${auth.getClientIp(req)}`,
+      `Other sessions revoked: ${revoked}`,
+    ]).catch(() => {});
+    return res.json({ ok: true, revokedSessions: revoked });
+  });
+
+  admin.delete('/security/sessions/:idPrefix', (req, res) => {
+    const prefix = String(req.params.idPrefix || '').trim();
+    const ok = auth.revokeSessionByPrefix(prefix);
+    if (!ok) return res.status(404).json({ error: 'Session not found.' });
+    const isSelf = req.session.id.startsWith(prefix.toLowerCase());
+    if (isSelf) auth.clearSessionCookie(req, res);
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'security.session_revoke',
+      target: prefix,
+      status: 'ok',
+      detail: isSelf ? 'Revoked current session' : 'Revoked device session',
+    });
+    return res.json({ ok: true, isSelf, sessions: isSelf ? [] : auth.listSessions(req.session.id) });
+  });
+
+  admin.post('/security/sessions/revoke-others', (req, res) => {
+    const removed = auth.revokeOtherSessions(req.session.id);
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'security.sessions_revoke_others',
+      target: 'sessions',
+      status: 'ok',
+      detail: `Revoked ${removed} other session(s)`,
+    });
+    return res.json({ ok: true, removed, sessions: auth.listSessions(req.session.id) });
+  });
+
+  // ── Interactive Telegram Bot Control ─────────────────────────────────────
+  admin.get('/bot', (req, res) => {
+    res.json(bot.getStatus());
+  });
+
+  admin.put('/bot', async (req, res) => {
+    const cfg = store.readConfig();
+    const body = req.body || {};
+    if (body.mode && ['polling', 'webhook', 'off'].includes(body.mode)) cfg.bot.mode = body.mode;
+    if (typeof body.enabled === 'boolean') cfg.bot.enabled = body.enabled;
+    if (typeof body.allowMutations === 'boolean') cfg.bot.allowMutations = body.allowMutations;
+    if (typeof body.alertUnauthorized === 'boolean') cfg.bot.alertUnauthorized = body.alertUnauthorized;
+    if (cfg.bot.mode === 'webhook' && !cfg.bot.webhookSecret) {
+      cfg.bot.webhookSecret = crypto.randomBytes(32).toString('hex');
+    }
+    store.writeConfig(cfg);
+    if (!options.disableBotAutoRestart) {
+      await bot.restart();
+    }
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'bot.config_update',
+      target: 'telegram-bot',
+      status: 'ok',
+      detail: `mode=${cfg.bot.mode}, enabled=${cfg.bot.enabled}, mutations=${cfg.bot.allowMutations}`,
+    });
+    return res.json(bot.getStatus());
+  });
+
+  admin.post('/bot/restart', async (req, res) => {
+    const out = await bot.restart();
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'bot.restart',
+      target: 'telegram-bot',
+      status: out.ok ? 'ok' : 'failed',
+      detail: `state=${out.state}`,
+    });
+    return res.json({ ...out, bot: bot.getStatus() });
+  });
+
+  admin.post('/bot/webhook/rotate', (req, res) => {
+    const cfg = store.readConfig();
+    const secret = crypto.randomBytes(32).toString('hex');
+    cfg.bot.webhookSecret = secret;
+    store.writeConfig(cfg);
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'bot.webhook_rotate',
+      target: 'telegram-bot',
+      status: 'ok',
+    });
+    return res.json({ ok: true, webhookSecret: secret, webhookPath: '/api/webhooks/telegram' });
+  });
+
+  // Audit & Settings (with filtering)
   admin.get('/audit', (req, res) => {
     const limit = Math.max(10, Math.min(500, Number(req.query.limit) || 100));
-    const entries = store.readNdjson('audit.ndjson', { limit }).reverse();
-    res.json({ entries });
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const statusFilter = String(req.query.status || '').trim().toLowerCase();
+    const actionFilter = String(req.query.action || '').trim().toLowerCase();
+    let entries = store.readNdjson('audit.ndjson', { limit: Math.max(limit, 500) }).reverse();
+    if (statusFilter) entries = entries.filter((e) => String(e.status || '').toLowerCase() === statusFilter);
+    if (actionFilter) entries = entries.filter((e) => String(e.action || '').toLowerCase().includes(actionFilter));
+    if (q) {
+      entries = entries.filter((e) => (
+        `${e.action} ${e.target} ${e.actor} ${e.detail} ${e.ip}`.toLowerCase().includes(q)
+      ));
+    }
+    res.json({ entries: entries.slice(0, limit) });
   });
 
   admin.get('/settings', (req, res) => {
@@ -1066,7 +1544,9 @@ function createApp(options = {}) {
       extraConfigs: cfg.extraConfigs,
       notifications: cfg.notifications,
       watchdog: cfg.watchdog,
+      security: { idleTimeoutMin: cfg.security?.idleTimeoutMin ?? 480 },
       telegram: notify.getStatus(),
+      bot: bot.getStatus(),
       allowedRoots: getAllowedRoots(),
       defaults: { thresholds: DEFAULT_THRESHOLDS, watchdog: DEFAULT_WATCHDOG, presets: DEFAULT_PRESETS },
     });
@@ -1075,6 +1555,7 @@ function createApp(options = {}) {
   admin.put('/settings', (req, res) => {
     const current = store.readConfig();
     const body = req.body || {};
+    const roots = getAllowedRoots();
 
     if (body.thresholds && typeof body.thresholds === 'object') {
       for (const k of ['cpu', 'ram', 'swap', 'disk']) {
@@ -1084,24 +1565,44 @@ function createApp(options = {}) {
       }
     }
     if (body.hermes && typeof body.hermes === 'object') {
-      current.hermes = {
-        bin: String(body.hermes.bin ?? current.hermes.bin).trim(),
-        home: String(body.hermes.home ?? current.hermes.home).trim(),
-        logPath: String(body.hermes.logPath ?? current.hermes.logPath).trim(),
-      };
+      const nextBin = String(body.hermes.bin ?? current.hermes.bin).trim();
+      const nextHome = String(body.hermes.home ?? current.hermes.home).trim();
+      const nextLog = String(body.hermes.logPath ?? current.hermes.logPath).trim();
+      if (nextBin && UNSAFE_BIN_RE.test(nextBin)) {
+        return res.status(400).json({ error: 'HERMES_BIN contains unsafe characters.' });
+      }
+      if (nextHome && !configs.isPathWithinRoots(nextHome, roots)) {
+        return res.status(400).json({ error: `HERMES_HOME "${nextHome}" is outside CONFIG_ALLOWED_ROOTS.` });
+      }
+      if (nextLog && !configs.isPathWithinRoots(nextLog, roots)) {
+        return res.status(400).json({ error: `HERMES_LOG_PATH "${nextLog}" is outside CONFIG_ALLOWED_ROOTS.` });
+      }
+      current.hermes = { bin: nextBin, home: nextHome, logPath: nextLog };
     }
     if (body.caddy && typeof body.caddy === 'object') {
+      const nextBin = String(body.caddy.bin ?? current.caddy.bin).trim();
+      const nextFile = String(body.caddy.caddyfilePath ?? current.caddy.caddyfilePath).trim() || '/etc/caddy/Caddyfile';
+      if (nextBin && UNSAFE_BIN_RE.test(nextBin)) {
+        return res.status(400).json({ error: 'CADDY_BIN contains unsafe characters.' });
+      }
+      if (!configs.isPathWithinRoots(nextFile, roots)) {
+        return res.status(400).json({ error: `Caddyfile path "${nextFile}" is outside CONFIG_ALLOWED_ROOTS.` });
+      }
       current.caddy = {
-        bin: String(body.caddy.bin ?? current.caddy.bin).trim(),
-        caddyfilePath: String(body.caddy.caddyfilePath ?? current.caddy.caddyfilePath).trim() || '/etc/caddy/Caddyfile',
+        bin: nextBin,
+        caddyfilePath: nextFile,
         useSudo: typeof body.caddy.useSudo === 'boolean' ? body.caddy.useSudo : current.caddy.useSudo,
       };
     }
     if (body.watchdog && typeof body.watchdog === 'object') {
       current.watchdog = { ...current.watchdog, ...body.watchdog };
     }
+    if (body.security && typeof body.security === 'object') {
+      if (body.security.idleTimeoutMin !== undefined) {
+        current.security.idleTimeoutMin = Number(body.security.idleTimeoutMin);
+      }
+    }
     if (Array.isArray(body.extraConfigs)) {
-      const roots = getAllowedRoots();
       const validated = [];
       for (const item of body.extraConfigs) {
         if (!item || !item.path) continue;
@@ -1141,7 +1642,9 @@ function createApp(options = {}) {
       extraConfigs: saved.extraConfigs,
       notifications: saved.notifications,
       watchdog: saved.watchdog,
+      security: { idleTimeoutMin: saved.security?.idleTimeoutMin ?? 480 },
       telegram: notify.getStatus(),
+      bot: bot.getStatus(),
     });
   });
 
@@ -1165,7 +1668,7 @@ function createApp(options = {}) {
 
   app.use('/api/admin', admin);
 
-  return { app, metrics, store, auth, deployManager, notify, watchdog };
+  return { app, metrics, store, auth, deployManager, notify, watchdog, bot };
 }
 
 // Keep top-level helpers exported for backwards compatibility with server.test.js.
@@ -1181,7 +1684,7 @@ function payload() {
 
 if (require.main === module) {
   const PORT = Number(process.env.PORT || 3001);
-  const { app, metrics, watchdog } = createApp();
+  const { app, metrics, watchdog, bot } = createApp();
   metrics.sample();
   metrics.pruneHistory();
   setInterval(() => {
@@ -1198,6 +1701,7 @@ if (require.main === module) {
     watchdog.evaluateSsl().catch(() => {});
   }, 30 * 1000).unref();
   setInterval(() => metrics.pruneHistory(), 60 * 60 * 1000).unref();
+  bot.start().catch(() => {});
   app.listen(PORT, () => {
     console.log(`Server monitor on http://localhost:${PORT}`);
   });

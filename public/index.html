@@ -6,7 +6,7 @@
 <title>Server Monitor</title>
 <meta name="description" content="Live CPU, memory, swap, disk, uptime, and Hermes gateway status.">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='2' fill='%2314181d'/%3E%3Crect x='3' y='4' width='10' height='2' fill='%23f1f5f9'/%3E%3Crect x='3' y='8' width='6' height='2' fill='%239aa8b8'/%3E%3Crect x='3' y='11' width='8' height='1.5' fill='%239aa8b8'/%3E%3C/svg%3E">
-<script>try{var t=localStorage.getItem('sm_theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch(e){}</script>
+<script src="/theme-init.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap">
@@ -22,10 +22,15 @@
       <div class="brand-group">
         <h1 class="brand">Server Monitor</h1>
         <span class="host" id="hostname" hidden>loading</span>
+        <span class="conn-pill" id="conn-pill" data-state="idle" title="Live polling status">INIT</span>
       </div>
       <div class="topbar-actions">
         <span class="stamp" id="stamp">Updating…</span>
-        <button type="button" class="btn btn-shell btn-sm btn-theme" id="theme-toggle" aria-label="Switch to Night mode" aria-pressed="false" title="Switch Day / Night mode">
+        <button type="button" class="btn btn-shell btn-sm" id="cmd-palette-btn" title="Open Command Palette (Ctrl+K)" hidden>
+          <span>Search</span>
+          <kbd class="kbd-shell">⌘K</kbd>
+        </button>
+        <button type="button" class="btn btn-shell btn-sm btn-theme" id="theme-toggle" aria-label="Switch to Night mode" aria-pressed="false" title="Switch Day / Night mode (T)">
           <svg class="lamp-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <g id="lamp-rays">
               <line x1="12" y1="1.5" x2="12" y2="3.5"></line>
@@ -47,21 +52,22 @@
     </div>
     <p class="verdict" id="verdict" aria-live="polite" data-state="idle">Loading stats…</p>
 
-    <nav class="top-nav" id="top-nav" aria-label="Command Center" hidden>
-      <button type="button" class="nav-tab" data-tab="overview" aria-current="page">Overview</button>
-      <button type="button" class="nav-tab" data-tab="apps">Apps</button>
-      <button type="button" class="nav-tab" data-tab="hermes">Hermes</button>
-      <button type="button" class="nav-tab" data-tab="configs">Configs</button>
-      <button type="button" class="nav-tab" data-tab="network">Network</button>
-      <button type="button" class="nav-tab" data-tab="ops">Ops</button>
-      <button type="button" class="nav-tab" data-tab="audit">Audit</button>
+    <nav class="top-nav" id="top-nav" role="tablist" aria-label="Command Center" hidden>
+      <button type="button" class="nav-tab" role="tab" data-tab="overview" aria-selected="true" aria-current="page">Overview</button>
+      <button type="button" class="nav-tab" role="tab" data-tab="apps" aria-selected="false">Apps <span class="nav-badge" id="nav-badge-apps" hidden></span></button>
+      <button type="button" class="nav-tab" role="tab" data-tab="hermes" aria-selected="false">Hermes</button>
+      <button type="button" class="nav-tab" role="tab" data-tab="configs" aria-selected="false">Configs</button>
+      <button type="button" class="nav-tab" role="tab" data-tab="network" aria-selected="false">Network</button>
+      <button type="button" class="nav-tab" role="tab" data-tab="ops" aria-selected="false">Ops</button>
+      <button type="button" class="nav-tab" role="tab" data-tab="security" aria-selected="false">Security <span class="nav-badge" id="nav-badge-security" hidden></span></button>
+      <button type="button" class="nav-tab" role="tab" data-tab="audit" aria-selected="false">Audit <span class="nav-badge" id="nav-badge-audit" hidden></span></button>
     </nav>
   </div>
 </header>
 
 <div class="advisory-bar" id="http-advisory" role="status" hidden>
   <div class="advisory-inner">
-    <p>Connected over plain HTTP. Put port 3001 behind Caddy HTTPS before editing production secrets over the public internet.</p>
+    <p>Connected over plain HTTP. Put port 3001 behind Caddy HTTPS with <code>TRUST_PROXY=true</code> before editing production secrets over the public internet.</p>
     <button type="button" class="btn btn-sm" id="http-advisory-dismiss">Dismiss</button>
   </div>
 </div>
@@ -76,7 +82,13 @@
 <!-- ── Overview (Public Gate Board + authenticated extensions) ─────────── -->
 <div class="cc-view" id="view-overview">
   <section class="cc-container watchdog-strip-wrap" id="watchdog-banner" aria-label="Active watchdog alerts" hidden>
-    <div class="watchdog-strip" id="watchdog-banner-body"></div>
+    <div class="watchdog-strip">
+      <div id="watchdog-banner-body" class="watchdog-strip-list"></div>
+      <div class="watchdog-strip-actions">
+        <button type="button" class="btn btn-sm" id="wd-quick-snooze">Snooze 1h</button>
+        <button type="button" class="btn btn-sm" id="wd-quick-open">Open Security &amp; Bot</button>
+      </div>
+    </div>
   </section>
 
   <main class="layout" id="main">
@@ -218,24 +230,24 @@
   </main>
 
   <section class="cc-container" id="overview-strip-wrap" aria-label="Command Center summary" hidden>
-    <dl class="summary-strip">
-      <div class="summary-cell">
-        <dt>Managed apps</dt>
-        <dd id="ov-apps">…</dd>
-      </div>
-      <div class="summary-cell">
-        <dt>PM2 online</dt>
-        <dd id="ov-pm2">…</dd>
-      </div>
-      <div class="summary-cell">
-        <dt>Network RX / TX</dt>
-        <dd id="ov-net">…</dd>
-      </div>
-      <div class="summary-cell">
-        <dt>Caddy routes</dt>
-        <dd id="ov-caddy">…</dd>
-      </div>
-    </dl>
+    <div class="summary-strip">
+      <button type="button" class="summary-cell summary-cell-btn" data-jump-tab="apps">
+        <span class="meta-label">Managed apps</span>
+        <strong id="ov-apps">…</strong>
+      </button>
+      <button type="button" class="summary-cell summary-cell-btn" data-jump-tab="apps">
+        <span class="meta-label">PM2 online</span>
+        <strong id="ov-pm2">…</strong>
+      </button>
+      <button type="button" class="summary-cell summary-cell-btn" data-jump-tab="network">
+        <span class="meta-label">Network RX / TX</span>
+        <strong id="ov-net">…</strong>
+      </button>
+      <button type="button" class="summary-cell summary-cell-btn" data-jump-tab="network">
+        <span class="meta-label">Caddy routes</span>
+        <strong id="ov-caddy">…</strong>
+      </button>
+    </div>
   </section>
 </div>
 
@@ -447,14 +459,18 @@
           <input type="checkbox" id="apps-console-follow">
           <span>Live follow</span>
         </label>
+        <button type="button" class="btn btn-shell btn-sm" id="apps-console-jump" hidden>Jump bottom</button>
+        <button type="button" class="btn btn-shell btn-sm" id="apps-console-download">Download</button>
         <button type="button" class="btn btn-shell btn-sm" id="apps-console-copy">Copy</button>
+        <button type="button" class="btn btn-shell btn-sm" id="apps-console-clear">Clear</button>
         <button type="button" class="btn btn-shell btn-sm" id="apps-console-close">Close</button>
       </div>
     </div>
     <div class="log-toolbar log-toolbar-shell">
       <input type="text" id="apps-console-filter" placeholder="Filter output…" aria-label="Filter console output">
+      <label class="check-inline check-shell"><input type="checkbox" id="apps-console-regex"><span>Regex</span></label>
       <span class="log-count" id="apps-console-count"></span>
-      <button type="button" class="btn btn-shell btn-sm" id="apps-console-filter-clear">Clear</button>
+      <button type="button" class="btn btn-shell btn-sm" id="apps-console-filter-clear">Reset</button>
     </div>
     <pre class="log-view" id="apps-console-output" tabindex="0"></pre>
   </section>
@@ -463,7 +479,15 @@
   <section class="panel" aria-labelledby="managed-apps-heading">
     <div class="panel-head">
       <h3 id="managed-apps-heading">Managed apps</h3>
-      <span class="meta-text" id="managed-apps-meta">0 registered</span>
+      <div class="panel-head-controls">
+        <div class="range-group" id="apps-filter-group" role="group" aria-label="Filter apps">
+          <button type="button" class="range-btn" data-apps-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="range-btn" data-apps-filter="issues" aria-pressed="false">Issues</button>
+          <button type="button" class="range-btn" data-apps-filter="updates" aria-pressed="false">Updates</button>
+        </div>
+        <input type="text" class="inline-search" id="apps-search" placeholder="Search apps…" aria-label="Search managed apps">
+        <span class="meta-text" id="managed-apps-meta">0 registered</span>
+      </div>
     </div>
     <div class="op-cols op-cols-apps" aria-hidden="true">
       <span>Service</span>
@@ -592,6 +616,7 @@
           <p class="mono-sm meta-text" id="cfg-editor-path"></p>
         </div>
         <div class="panel-head-controls" id="cfg-editor-badges">
+          <span class="badge" id="cfg-dirty-badge" data-state="watch" hidden>UNSAVED</span>
           <span class="badge" id="cfg-writable-badge" data-state="idle" hidden>READ</span>
         </div>
       </div>
@@ -609,6 +634,7 @@
         </div>
         <div class="toolbar-right">
           <button type="button" class="btn btn-sm" id="cfg-reload-disk">Reload</button>
+          <button type="button" class="btn btn-sm" id="cfg-diff-btn">Preview diff</button>
           <button type="button" class="btn btn-sm" id="cfg-validate-caddy" hidden>Validate Caddy</button>
           <button type="button" class="btn btn-sm btn-primary" id="cfg-save">Save</button>
           <button type="button" class="btn btn-sm btn-primary" id="cfg-save-reload" hidden>Save &amp; Reload Caddy</button>
@@ -617,11 +643,20 @@
 
       <div class="panel-note" id="cfg-status" role="status" hidden></div>
 
+      <div class="diff-panel" id="cfg-diff-panel" hidden>
+        <div class="panel-subhead">
+          <h4 id="cfg-diff-title">Diff preview</h4>
+          <button type="button" class="btn btn-sm" id="cfg-diff-close">Close diff</button>
+        </div>
+        <pre class="diff-view" id="cfg-diff-output"></pre>
+      </div>
+
       <div class="panel-body" id="cfg-empty">
         <p class="empty-msg">Choose a file from the allowlist on the left to inspect or edit it safely.</p>
       </div>
 
       <div class="panel-body" id="cfg-kv-panel" hidden>
+        <input type="text" id="cfg-kv-search" placeholder="Filter environment keys…" aria-label="Filter environment keys">
         <div id="cfg-kv-rows" class="env-list"></div>
         <button type="button" class="btn btn-sm" id="cfg-kv-add">Add variable</button>
       </div>
@@ -815,12 +850,187 @@
   </section>
 </section>
 
+<!-- ── Security & Bot Control View ─────────────────────────────────────── -->
+<section class="cc-view cc-container" id="view-security" aria-labelledby="security-heading" hidden>
+  <div class="view-head">
+    <div>
+      <h2 id="security-heading" class="view-title">Security &amp; Bot</h2>
+      <p class="view-sub">Security posture, TOTP 2FA, active device sessions, password rotation, interactive Telegram Bot, and Watchdog controls.</p>
+    </div>
+    <div class="view-actions">
+      <button type="button" class="btn" id="sec-refresh-btn">Refresh</button>
+    </div>
+  </div>
+
+  <!-- Security Posture Checklist -->
+  <section class="panel" aria-labelledby="sec-posture-heading">
+    <div class="panel-head">
+      <h3 id="sec-posture-heading">Security posture</h3>
+      <span class="meta-text" id="sec-posture-meta">Checking…</span>
+    </div>
+    <div class="posture-grid" id="sec-posture-list"></div>
+  </section>
+
+  <div class="split-2">
+    <!-- TOTP 2FA -->
+    <section class="panel" aria-labelledby="sec-totp-heading">
+      <div class="panel-head">
+        <h3 id="sec-totp-heading">Two-Factor Auth (TOTP)</h3>
+        <span class="badge" id="sec-totp-badge" data-state="idle">OFF</span>
+      </div>
+      <div class="panel-body">
+        <p class="meta-text" id="sec-totp-desc">Protect logins with RFC 6238 authenticator codes generated offline on this VPS.</p>
+
+        <div id="sec-totp-off-actions">
+          <button type="button" class="btn btn-primary" id="sec-totp-start-btn">Enable TOTP 2FA</button>
+        </div>
+
+        <div id="sec-totp-setup-box" class="inline-subbox" hidden>
+          <p class="meta-text">Scan this QR code with Google Authenticator, Authy, 1Password, or Bitwarden:</p>
+          <div class="qr-row">
+            <div class="qr-box" id="sec-totp-qr"></div>
+            <div class="qr-meta">
+              <span class="meta-label">Manual secret</span>
+              <code id="sec-totp-secret"></code>
+              <button type="button" class="btn btn-sm" id="sec-totp-copy-secret">Copy secret</button>
+            </div>
+          </div>
+          <form id="sec-totp-confirm-form" class="inline-form-row">
+            <input id="sec-totp-confirm-code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="6-digit code" required aria-label="6-digit authenticator code">
+            <button type="submit" class="btn btn-primary btn-sm">Verify &amp; Enable</button>
+            <button type="button" class="btn btn-sm" id="sec-totp-cancel-btn">Cancel</button>
+          </form>
+        </div>
+
+        <div id="sec-totp-recovery-box" class="inline-subbox" hidden>
+          <p class="meta-text"><strong>Save these 8 single-use recovery codes now.</strong> They will not be shown again.</p>
+          <div class="recovery-grid" id="sec-totp-recovery-list"></div>
+          <div class="form-actions-right">
+            <button type="button" class="btn btn-sm" id="sec-totp-copy-recovery">Copy codes</button>
+            <button type="button" class="btn btn-sm btn-primary" id="sec-totp-recovery-done">I saved them</button>
+          </div>
+        </div>
+
+        <form id="sec-totp-disable-form" class="inline-subbox" hidden>
+          <p class="meta-text">To disable 2FA, confirm your current password and a valid 6-digit or recovery code:</p>
+          <div class="form-grid">
+            <div class="field">
+              <label for="sec-totp-dis-pass">Current password</label>
+              <input id="sec-totp-dis-pass" type="password" autocomplete="current-password" required>
+            </div>
+            <div class="field">
+              <label for="sec-totp-dis-code">2FA / Recovery code</label>
+              <input id="sec-totp-dis-code" type="text" autocomplete="one-time-code" required>
+            </div>
+          </div>
+          <div class="form-actions-right">
+            <button type="submit" class="btn btn-sm btn-danger">Disable TOTP</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- Change Password -->
+    <section class="panel" aria-labelledby="sec-pw-heading">
+      <div class="panel-head">
+        <h3 id="sec-pw-heading">Change password</h3>
+        <span class="meta-text">scrypt · min 10 chars</span>
+      </div>
+      <form id="sec-pw-form" class="panel-body">
+        <div class="field">
+          <label for="sec-pw-current">Current password</label>
+          <input id="sec-pw-current" type="password" autocomplete="current-password" required>
+        </div>
+        <div class="field">
+          <label for="sec-pw-new">New password (min 10 chars)</label>
+          <input id="sec-pw-new" type="password" autocomplete="new-password" minlength="10" required>
+        </div>
+        <div class="field" id="sec-pw-totp-field" hidden>
+          <label for="sec-pw-code">2FA / Recovery code</label>
+          <input id="sec-pw-code" type="text" autocomplete="one-time-code">
+        </div>
+        <p class="meta-text">Changing password automatically revokes all other active browser sessions.</p>
+        <div class="form-actions-right">
+          <button type="submit" class="btn btn-primary btn-sm" id="sec-pw-submit">Update password</button>
+        </div>
+      </form>
+    </section>
+  </div>
+
+  <!-- Interactive Telegram Bot & Watchdog Snooze -->
+  <section class="panel" aria-labelledby="sec-bot-heading">
+    <div class="panel-head">
+      <h3 id="sec-bot-heading">Interactive Telegram Bot &amp; Watchdog</h3>
+      <span class="badge" id="sec-bot-badge" data-state="idle">CHECK</span>
+    </div>
+    <div class="panel-body">
+      <div class="bot-status-row">
+        <span class="meta-text" id="sec-bot-meta">Loading bot status…</span>
+        <div class="form-actions-right">
+          <button type="button" class="btn btn-sm" id="sec-bot-restart">Restart bot</button>
+          <button type="button" class="btn btn-sm" id="sec-bot-rotate-wh">Rotate webhook secret</button>
+        </div>
+      </div>
+      <div class="form-error" id="sec-bot-error" role="alert" hidden></div>
+
+      <form id="sec-bot-form" class="form-grid">
+        <div class="field">
+          <label for="sec-bot-mode">Transport mode</label>
+          <select id="sec-bot-mode">
+            <option value="polling">Long Polling (default, no HTTPS needed)</option>
+            <option value="webhook">HTTPS Webhook (/api/webhooks/telegram)</option>
+            <option value="off">Off (1-way outbound alerts only)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="sec-bot-wh-url">Webhook endpoint (webhook mode)</label>
+          <input id="sec-bot-wh-url" type="text" readonly>
+        </div>
+        <div class="field field-wide">
+          <div class="notify-grid">
+            <label class="check-inline"><input type="checkbox" id="sec-bot-enabled"><span>Bot enabled</span></label>
+            <label class="check-inline"><input type="checkbox" id="sec-bot-mutations"><span>Allow mutating commands (2-step confirm)</span></label>
+            <label class="check-inline"><input type="checkbox" id="sec-bot-alert-unauth"><span>Alert on unauthorized bot access</span></label>
+          </div>
+        </div>
+        <div class="field field-wide">
+          <div class="form-actions">
+            <div class="form-actions-left">
+              <span class="meta-label">Watchdog snooze:</span>
+              <button type="button" class="btn btn-sm" data-snooze="30">30m</button>
+              <button type="button" class="btn btn-sm" data-snooze="60">1h</button>
+              <button type="button" class="btn btn-sm" data-snooze="240">4h</button>
+              <button type="button" class="btn btn-sm" data-snooze="0" id="sec-wd-resume">Resume</button>
+              <span class="meta-text" id="sec-wd-snooze-meta"></span>
+            </div>
+            <button type="submit" class="btn btn-primary btn-sm" id="sec-bot-save">Save bot settings</button>
+          </div>
+        </div>
+      </form>
+    </div>
+    <div id="sec-bot-cmds-list" class="op-list border-top-rule"></div>
+  </section>
+
+  <!-- Active Sessions -->
+  <section class="panel" aria-labelledby="sec-sessions-heading">
+    <div class="panel-head">
+      <h3 id="sec-sessions-heading">Active browser sessions</h3>
+      <div class="panel-head-controls">
+        <span class="meta-text" id="sec-sessions-meta">0 active</span>
+        <button type="button" class="btn btn-sm btn-danger" id="sec-revoke-others">Revoke others</button>
+        <button type="button" class="btn btn-sm btn-danger" id="sec-revoke-all">Revoke all</button>
+      </div>
+    </div>
+    <div id="sec-sessions-list" class="op-list"></div>
+  </section>
+</section>
+
 <!-- ── Audit, Watchdog & Settings View ─────────────────────────────────── -->
 <section class="cc-view cc-container" id="view-audit" aria-labelledby="audit-heading" hidden>
   <div class="view-head">
     <div>
       <h2 id="audit-heading" class="view-title">Audit &amp; Settings</h2>
-      <p class="view-sub">Deploy/rollback history, operator audit log, watchdog rules, alert thresholds, and Telegram notifications.</p>
+      <p class="view-sub">Deploy/rollback history, searchable operator audit log, watchdog rules, alert thresholds, and notifications.</p>
     </div>
     <div class="view-actions">
       <button type="button" class="btn" id="audit-ssl-check-btn">Check SSL now</button>
@@ -848,7 +1058,23 @@
     <section class="panel" aria-labelledby="audit-log-heading">
       <div class="panel-head">
         <h3 id="audit-log-heading">Operator audit log</h3>
-        <span class="meta-text" id="audit-meta">Latest 60</span>
+        <div class="panel-head-controls">
+          <button type="button" class="btn btn-sm" id="audit-export-json">JSON</button>
+          <button type="button" class="btn btn-sm" id="audit-export-csv">CSV</button>
+          <span class="meta-text" id="audit-meta">Latest 100</span>
+        </div>
+      </div>
+      <div class="filter-bar">
+        <input type="text" id="audit-search" placeholder="Search action, actor, target, IP…" aria-label="Search audit log">
+        <select id="audit-status-filter" aria-label="Filter audit status">
+          <option value="">All statuses</option>
+          <option value="ok">OK</option>
+          <option value="success">Success</option>
+          <option value="failed">Failed</option>
+          <option value="blocked">Blocked</option>
+          <option value="locked">Locked</option>
+          <option value="high">High</option>
+        </select>
       </div>
       <div id="audit-list" class="op-list"></div>
     </section>
@@ -892,10 +1118,12 @@
         </div>
       </div>
 
-      <h4 class="form-section-title">Watchdog Telegram alerting</h4>
+      <h4 class="form-section-title">Watchdog Telegram alerting &amp; auto-heal</h4>
       <div class="notify-grid">
         <label class="check-inline"><input type="checkbox" id="wd-enabled"><span>Watchdog enabled</span></label>
         <label class="check-inline"><input type="checkbox" id="wd-recovery"><span>Send RECOVERED alerts</span></label>
+        <label class="check-inline"><input type="checkbox" id="wd-autoheal-hermes"><span>Auto-heal Hermes (bounded)</span></label>
+        <label class="check-inline"><input type="checkbox" id="wd-autoheal-pm2"><span>Auto-heal PM2 (bounded)</span></label>
       </div>
       <div class="threshold-grid">
         <div class="threshold-item">
@@ -909,6 +1137,12 @@
         </div>
         <div class="threshold-item">
           <label>SSL warn (days) <input type="number" id="wd-ssl-days" min="1" max="90"></label>
+        </div>
+        <div class="threshold-item">
+          <label>Auto-heal / hr <input type="number" id="wd-autoheal-max" min="1" max="10"></label>
+        </div>
+        <div class="threshold-item">
+          <label>Idle logout (m) <input type="number" id="sec-idle-timeout" min="0" max="10080"></label>
         </div>
       </div>
 
@@ -967,6 +1201,9 @@
         <label class="check-inline"><input type="checkbox" id="nt-service"><span>Service &amp; Hermes actions</span></label>
         <label class="check-inline"><input type="checkbox" id="nt-config"><span>Config saved</span></label>
         <label class="check-inline"><input type="checkbox" id="nt-caddy"><span>Caddy reloaded</span></label>
+        <label class="check-inline"><input type="checkbox" id="nt-security"><span>Security alerts</span></label>
+        <label class="check-inline"><input type="checkbox" id="nt-new-ip"><span>Login from new IP</span></label>
+        <label class="check-inline"><input type="checkbox" id="nt-bot-cmd"><span>Audit bot commands</span></label>
       </div>
 
       <div class="form-actions">
@@ -980,7 +1217,7 @@
   </section>
 </section>
 
-<!-- ── Native Dialogs (strictly Sign-in + Confirmations) ───────────────── -->
+<!-- ── Native Dialogs (Sign-in, Confirmation & Command Palette) ────────── -->
 <dialog class="cc-dialog" id="signin-dialog" aria-labelledby="signin-title">
   <form id="signin-form" method="dialog">
     <div class="dialog-head">
@@ -988,18 +1225,28 @@
       <button type="button" class="btn btn-sm" id="signin-close">Cancel</button>
     </div>
     <div class="dialog-body">
-      <p class="dialog-desc">Enter your operator credentials to unlock apps, deploy controls, Hermes, Ops, and config tools.</p>
-      <div class="field">
-        <label for="login-username">Username</label>
-        <input id="login-username" name="username" type="text" autocomplete="username" required>
+      <div id="login-cred-step" class="dialog-step">
+        <p class="dialog-desc">Enter your operator credentials to unlock Command Center.</p>
+        <div class="field">
+          <label for="login-username">Username</label>
+          <input id="login-username" name="username" type="text" autocomplete="username" required>
+        </div>
+        <div class="field">
+          <label for="login-password">Password</label>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+        </div>
       </div>
-      <div class="field">
-        <label for="login-password">Password</label>
-        <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+      <div id="login-totp-step" class="dialog-step" hidden>
+        <p class="dialog-desc">Enter the 6-digit code from your authenticator app, or a single-use recovery code.</p>
+        <div class="field">
+          <label for="login-totp-code">2FA / Recovery code</label>
+          <input id="login-totp-code" type="text" inputmode="text" autocomplete="one-time-code" placeholder="123456 or XXXX-XXXX">
+        </div>
       </div>
       <div class="form-error" id="login-error" role="alert" hidden></div>
     </div>
     <div class="dialog-foot">
+      <button type="button" class="btn" id="login-back-btn" hidden>Back</button>
       <button type="button" class="btn" id="signin-cancel">Cancel</button>
       <button type="submit" class="btn btn-primary" id="login-submit">Sign in</button>
     </div>
@@ -1026,6 +1273,16 @@
     </div>
   </form>
 </dialog>
+
+<dialog class="cc-dialog cc-palette" id="cmd-palette-dialog" aria-label="Command palette">
+  <div class="palette-head">
+    <input id="cmd-palette-input" type="text" placeholder="Jump to tab, app, config, or action…" autocomplete="off" aria-label="Search commands">
+    <button type="button" class="btn btn-sm" id="cmd-palette-close">Esc</button>
+  </div>
+  <div class="palette-list" id="cmd-palette-list" role="listbox"></div>
+</dialog>
+
+<div class="toast-stack" id="toast-stack" aria-live="polite" aria-atomic="false"></div>
 
 <script src="/app.js"></script>
 <script src="/console.js" defer></script>

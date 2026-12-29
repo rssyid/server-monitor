@@ -3,18 +3,25 @@
 (function () {
   const byId = (id) => document.getElementById(id);
   const GB = () => window.GateBoard;
-  const TABS = ['overview', 'apps', 'hermes', 'configs', 'network', 'ops', 'audit'];
+  const TABS = ['overview', 'apps', 'hermes', 'configs', 'network', 'ops', 'security', 'audit'];
   const SENSITIVE_RE = /(TOKEN|SECRET|KEY|PASS|PWD|AUTH|PRIVATE|COOKIE|CREDENTIAL|DATABASE_URL|DSN|WEBHOOK)/i;
+  const MASK_SENTINEL = '__SM_MASKED__';
 
   const state = {
     authenticated: false,
     username: null,
     configured: false,
     httpWarning: false,
-    advisoryDismissed: false,
+    totpEnabled: false,
+    csrfToken: null,
+    loginChallengeToken: null,
+    lockoutTimer: null,
+    lastFocusedEl: null,
     tab: 'overview',
     range: '5m',
     appsData: null,
+    appsFilter: 'all',
+    appsSearch: '',
     baseDeployDir: '/home/ubuntu',
     hermesData: null,
     hermesLiveSse: null,
@@ -23,15 +30,20 @@
     configsList: [],
     activeConfig: null,
     configMode: 'kv',
+    configDirty: false,
     revealSecrets: false,
     networkData: null,
+    securityData: null,
+    auditEntries: [],
     settingsData: null,
     extraConfigsDraft: [],
     activeSse: null,
     opsSse: null,
     confirmResolver: null,
     whSecretRevealed: false,
-    // Raw unfiltered log buffers for client-side live filtering
+    totpRecoveryCodes: [],
+    paletteItems: [],
+    paletteIndex: 0,
     buffers: {
       apps: '',
       hermes: '',
@@ -58,11 +70,28 @@
     return node;
   }
 
+  function showToast(text, kind = 'ok', { durationMs = 4000 } = {}) {
+    const stack = byId('toast-stack');
+    if (!stack) return;
+    const item = el('div', { class: 'toast', 'data-state': kind, role: kind === 'high' ? 'alert' : 'status' }, [
+      el('span', { text }),
+      el('button', { type: 'button', class: 'btn btn-sm', text: 'Dismiss', onclick: () => item.remove() }),
+    ]);
+    stack.append(item);
+    while (stack.children.length > 4) stack.firstElementChild.remove();
+    if (kind !== 'high' && durationMs > 0) {
+      setTimeout(() => { if (item.parentNode) item.remove(); }, durationMs);
+    }
+  }
+
   function showBanner(text, kind = 'high') {
-    const bar = byId('cc-banner');
-    byId('cc-banner-text').textContent = text;
-    bar.dataset.state = kind;
-    bar.hidden = false;
+    showToast(text, kind);
+    if (kind === 'high') {
+      const bar = byId('cc-banner');
+      byId('cc-banner-text').textContent = text;
+      bar.dataset.state = kind;
+      bar.hidden = false;
+    }
   }
 
   function hideBanner() {
@@ -95,33 +124,105 @@
     });
   }
 
-  function applyLogFilter(key, outId, filterId, countId) {
+  function downloadTextFile(filename, text) {
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function buildLogLineNode(line) {
+    const text = String(line ?? '');
+    let cls = '';
+    if (/\b(FATAL|ERROR|ERR|CRITICAL|EXCEPTION|TRACEBACK|FAILED)\b/i.test(text)) cls = 'log-line-err';
+    else if (/\b(WARN|WARNING|RETRY|TIMEOUT|SLOW)\b/i.test(text)) cls = 'log-line-warn';
+
+    const tsMatch = text.match(/^(\[\d{2}:\d{2}:\d{2}\]\s*)(.*)$/);
+    if (tsMatch) {
+      const span = document.createElement('span');
+      if (cls) span.className = cls;
+      const tsSpan = document.createElement('span');
+      tsSpan.className = 'log-line-ts';
+      tsSpan.textContent = tsMatch[1];
+      span.append(tsSpan, document.createTextNode(tsMatch[2] + '\n'));
+      return span;
+    }
+    const span = document.createElement('span');
+    if (cls) span.className = cls;
+    span.textContent = `${text}\n`;
+    return span;
+  }
+
+  function isNearBottom(node) {
+    return (node.scrollHeight - node.scrollTop - node.clientHeight) < 40;
+  }
+
+  function applyLogFilter(key, outId, filterId, countId, { stickToBottom = false } = {}) {
     const raw = state.buffers[key] || '';
-    const filter = (byId(filterId)?.value || '').trim().toLowerCase();
+    const filterVal = (byId(filterId)?.value || '').trim();
+    const useRegex = key === 'apps' && Boolean(byId('apps-console-regex')?.checked);
     const out = byId(outId);
     const countEl = byId(countId);
     if (!out) return;
+
+    const wasNearBottom = stickToBottom || isNearBottom(out);
     const lines = raw ? raw.split(/\r?\n/) : [];
-    const matched = filter ? lines.filter((l) => l.toLowerCase().includes(filter)) : lines;
-    out.textContent = matched.join('\n') || (raw ? '(no lines match filter)' : '');
-    if (countEl) {
-      countEl.textContent = filter ? `${matched.length} / ${lines.length} lines` : (lines.length ? `${lines.length} lines` : '');
+    let matched = lines;
+    let invalidRegex = false;
+    if (filterVal) {
+      if (useRegex) {
+        try {
+          const re = new RegExp(filterVal, 'i');
+          matched = lines.filter((l) => re.test(l));
+        } catch {
+          invalidRegex = true;
+          matched = [];
+        }
+      } else {
+        const needle = filterVal.toLowerCase();
+        matched = lines.filter((l) => l.toLowerCase().includes(needle));
+      }
     }
-    out.scrollTop = out.scrollHeight;
+
+    const frag = document.createDocumentFragment();
+    if (!matched.length) {
+      frag.append(document.createTextNode(invalidRegex ? '(invalid regex pattern)' : (raw ? '(no lines match filter)' : '')));
+    } else {
+      for (const l of matched) frag.append(buildLogLineNode(l));
+    }
+    out.replaceChildren(frag);
+
+    if (countEl) {
+      countEl.textContent = invalidRegex
+        ? 'bad regex'
+        : (filterVal ? `${matched.length} / ${lines.length} lines` : (lines.length ? `${lines.length} lines` : ''));
+    }
+
+    const jumpBtn = key === 'apps' ? byId('apps-console-jump') : null;
+    if (wasNearBottom) {
+      out.scrollTop = out.scrollHeight;
+      if (jumpBtn) jumpBtn.hidden = true;
+    } else if (jumpBtn && lines.length > 0) {
+      jumpBtn.hidden = false;
+    }
   }
 
   function setBuffer(key, text, outId, filterId, countId) {
     state.buffers[key] = text;
-    applyLogFilter(key, outId, filterId, countId);
+    applyLogFilter(key, outId, filterId, countId, { stickToBottom: true });
   }
 
   function appendBuffer(key, line, outId, filterId, countId) {
     state.buffers[key] = state.buffers[key] ? `${state.buffers[key]}\n${line}` : line;
-    // Cap in-memory browser buffer to prevent runaway growth on long-running live tails
     if (state.buffers[key].length > 260000) {
       state.buffers[key] = state.buffers[key].slice(-220000);
     }
-    applyLogFilter(key, outId, filterId, countId);
+    applyLogFilter(key, outId, filterId, countId, { stickToBottom: false });
   }
 
   function renderSkeletonRows(container, count = 3) {
@@ -157,6 +258,7 @@
     const headers = new Headers(options.headers || {});
     if (method !== 'GET' && method !== 'HEAD') {
       headers.set('X-Requested-With', 'server-monitor');
+      if (state.csrfToken) headers.set('X-CSRF-Token', state.csrfToken);
       if (options.body && typeof options.body !== 'string' && !headers.has('Content-Type')) {
         headers.set('Content-Type', 'application/json');
       }
@@ -179,8 +281,8 @@
       data = null;
     }
 
-    if (res.status === 401 && url !== '/api/auth/login') {
-      applyAuthState({ authenticated: false, username: null, configured: state.configured, httpWarning: state.httpWarning });
+    if (res.status === 401 && url !== '/api/auth/login' && url !== '/api/auth/verify-totp') {
+      applyAuthState({ authenticated: false, username: null, configured: state.configured, httpWarning: state.httpWarning, csrfToken: null });
       openSigninDialog('Session expired. Sign in again to continue.');
       const err = new Error(data?.error || 'Session expired.');
       err.status = 401;
@@ -200,6 +302,7 @@
   // ── Dialogs ───────────────────────────────────────────────────────────
 
   function openConfirm({ title, desc, cmd = '', confirmLabel = 'Confirm', danger = false, showForce = false }) {
+    state.lastFocusedEl = document.activeElement;
     const dlg = byId('confirm-dialog');
     byId('confirm-title').textContent = title;
     byId('confirm-desc').textContent = desc;
@@ -229,6 +332,10 @@
     const dlg = byId('confirm-dialog');
     const forcePull = byId('confirm-force').checked;
     if (dlg.open) dlg.close();
+    if (state.lastFocusedEl && typeof state.lastFocusedEl.focus === 'function') {
+      try { state.lastFocusedEl.focus(); } catch { /* ignore */ }
+      state.lastFocusedEl = null;
+    }
     if (state.confirmResolver) {
       const fn = state.confirmResolver;
       state.confirmResolver = null;
@@ -236,9 +343,56 @@
     }
   }
 
+  function setLoginStep(step = 'cred') {
+    const isTotp = step === 'totp';
+    byId('login-cred-step').hidden = isTotp;
+    byId('login-totp-step').hidden = !isTotp;
+    byId('login-back-btn').hidden = !isTotp;
+    byId('login-submit').textContent = isTotp ? 'Verify 2FA' : 'Sign in';
+    byId('login-username').required = !isTotp;
+    byId('login-password').required = !isTotp;
+    byId('login-totp-code').required = isTotp;
+    if (isTotp) {
+      byId('login-totp-code').value = '';
+      setTimeout(() => byId('login-totp-code').focus(), 20);
+    } else {
+      state.loginChallengeToken = null;
+      setTimeout(() => byId('login-username').focus(), 20);
+    }
+  }
+
+  function startLockoutCountdown(seconds) {
+    clearInterval(state.lockoutTimer);
+    let left = Math.max(0, Math.round(seconds || 0));
+    const errEl = byId('login-error');
+    const btn = byId('login-submit');
+    if (left <= 0) return;
+    btn.disabled = true;
+    const renderMsg = () => {
+      const m = Math.floor(left / 60);
+      const s = left % 60;
+      errEl.textContent = `Too many failed sign-in attempts. Locked for ${m}m ${String(s).padStart(2, '0')}s.`;
+      errEl.hidden = false;
+    };
+    renderMsg();
+    state.lockoutTimer = setInterval(() => {
+      left -= 1;
+      if (left <= 0) {
+        clearInterval(state.lockoutTimer);
+        state.lockoutTimer = null;
+        btn.disabled = false;
+        errEl.hidden = true;
+      } else {
+        renderMsg();
+      }
+    }, 1000);
+  }
+
   function openSigninDialog(msg = '') {
+    state.lastFocusedEl = document.activeElement;
     const dlg = byId('signin-dialog');
     const errEl = byId('login-error');
+    setLoginStep('cred');
     if (msg) {
       errEl.textContent = msg;
       errEl.hidden = false;
@@ -249,12 +403,16 @@
       errEl.hidden = true;
     }
     if (!dlg.open) dlg.showModal();
-    setTimeout(() => byId('login-username').focus(), 20);
   }
 
   function closeSigninDialog() {
     const dlg = byId('signin-dialog');
     if (dlg.open) dlg.close();
+    state.loginChallengeToken = null;
+    if (state.lastFocusedEl && typeof state.lastFocusedEl.focus === 'function') {
+      try { state.lastFocusedEl.focus(); } catch { /* ignore */ }
+      state.lastFocusedEl = null;
+    }
   }
 
   // ── Auth State & Navigation ───────────────────────────────────────────
@@ -266,14 +424,29 @@
     closeOpsStream();
   }
 
+  function setNavBadge(id, count, badgeState = 'watch') {
+    const elBadge = byId(id);
+    if (!elBadge) return;
+    if (count > 0) {
+      elBadge.textContent = String(count);
+      elBadge.dataset.state = badgeState;
+      elBadge.hidden = false;
+    } else {
+      elBadge.hidden = true;
+    }
+  }
+
   function applyAuthState(me) {
     state.authenticated = Boolean(me.authenticated);
     state.username = me.username || null;
     state.configured = Boolean(me.configured);
     state.httpWarning = Boolean(me.httpWarning);
+    state.totpEnabled = Boolean(me.totpEnabled);
+    state.csrfToken = me.csrfToken || null;
 
     byId('signin-btn').hidden = state.authenticated;
     byId('auth-user-bar').hidden = !state.authenticated;
+    byId('cmd-palette-btn').hidden = !state.authenticated;
     if (state.username) byId('auth-username').textContent = state.username;
 
     byId('top-nav').hidden = !state.authenticated;
@@ -284,8 +457,12 @@
 
     if (!state.authenticated) {
       byId('watchdog-banner').hidden = true;
+      setNavBadge('nav-badge-apps', 0);
+      setNavBadge('nav-badge-security', 0);
+      setNavBadge('nav-badge-audit', 0);
       closeAllStreams();
       state.range = '5m';
+      state.configDirty = false;
       GB().setRangeData('5m', null);
       switchTab('overview', false);
     } else {
@@ -293,8 +470,18 @@
     }
   }
 
-  function switchTab(nextTab, updateHash = true) {
+  async function switchTab(nextTab, updateHash = true) {
     const target = state.authenticated && TABS.includes(nextTab) ? nextTab : 'overview';
+    if (state.tab === 'configs' && target !== 'configs' && state.configDirty) {
+      const { confirmed } = await openConfirm({
+        title: 'Discard unsaved config changes?',
+        desc: 'You have unsaved edits in the Config Editor. Leaving now will discard them.',
+        confirmLabel: 'Discard & leave',
+        danger: true,
+      });
+      if (!confirmed) return;
+      setConfigDirty(false);
+    }
     state.tab = target;
 
     for (const tab of TABS) {
@@ -302,6 +489,7 @@
       if (view) view.hidden = tab !== target;
       const btn = document.querySelector(`.nav-tab[data-tab="${tab}"]`);
       if (btn) {
+        btn.setAttribute('aria-selected', tab === target ? 'true' : 'false');
         if (tab === target) btn.setAttribute('aria-current', 'page');
         else btn.removeAttribute('aria-current');
       }
@@ -330,6 +518,8 @@
       loadNetwork(false);
     } else if (target === 'ops') {
       loadOps();
+    } else if (target === 'security') {
+      loadSecurity();
     } else if (target === 'audit') {
       loadAuditAndSettings();
     }
@@ -362,6 +552,7 @@
         apiFetch('/api/admin/metrics?range=5m'),
         apiFetch('/api/admin/watchdog'),
       ]);
+      state.appsData = appsRes;
       const apps = appsRes.apps || [];
       const appsOnline = apps.filter((a) => (a.pm2 ? a.pm2.status === 'online' : a.restartType !== 'pm2')).length;
       const pm2All = [
@@ -370,21 +561,26 @@
       ];
       const pm2Online = pm2All.filter((p) => p.status === 'online').length;
       const caddyCount = (appsRes.discovered?.caddy?.length || 0) + apps.filter((a) => a.caddyDomain).length;
+      const updatesCount = apps.filter((a) => a.gitUpdate?.ok && a.gitUpdate.behindCount > 0).length;
+      const appIssues = apps.filter((a) => a.pm2 && (a.pm2.status === 'errored' || a.pm2.status === 'stopped')).length;
 
       byId('ov-apps').textContent = `${appsOnline} / ${apps.length}`;
       byId('ov-pm2').textContent = appsRes.pm2Available ? `${pm2Online} / ${pm2All.length}` : 'unavailable';
       byId('ov-net').textContent = `${GB().fmtRate(netRes.net.rxBps)} / ${GB().fmtRate(netRes.net.txBps)}`;
       byId('ov-caddy').textContent = appsRes.caddyAvailable ? `${caddyCount} routes` : 'unavailable';
 
+      setNavBadge('nav-badge-apps', appIssues > 0 ? appIssues : updatesCount, appIssues > 0 ? 'high' : 'watch');
+
       const banner = byId('watchdog-banner');
       const body = byId('watchdog-banner-body');
       const activeAlerts = wdRes.activeAlerts || [];
+      setNavBadge('nav-badge-audit', activeAlerts.length, 'high');
       if (activeAlerts.length > 0) {
         body.replaceChildren();
         for (const a of activeAlerts) {
           body.append(el('div', { class: 'watchdog-strip-item' }, [
             el('span', {}, [el('strong', { text: `Watchdog: ${a.title}` }), ` — ${a.detail}`]),
-            makeBadge('ALERT', 'high'),
+            makeBadge(wdRes.snoozed ? 'MUTED' : 'ALERT', wdRes.snoozed ? 'watch' : 'high'),
           ]));
         }
         banner.hidden = false;
@@ -499,14 +695,31 @@
 
   function renderApps(data) {
     const managedEl = byId('managed-apps-list');
-    const apps = data.apps || [];
-    byId('managed-apps-meta').textContent = `${apps.length} registered`;
+    const allApps = data.apps || [];
+    const q = (state.appsSearch || '').trim().toLowerCase();
+    const apps = allApps.filter((app) => {
+      const pm2Status = app.pm2?.status || '';
+      const hasUpdates = Boolean(app.gitUpdate?.ok && app.gitUpdate.behindCount > 0);
+      const hasIssue = pm2Status === 'errored' || pm2Status === 'stopped' || Boolean(app.git?.dirty);
+      if (state.appsFilter === 'issues' && !hasIssue) return false;
+      if (state.appsFilter === 'updates' && !hasUpdates) return false;
+      if (q) {
+        const hay = `${app.name} ${app.pm2Name || ''} ${app.caddyDomain || ''} ${app.runtime || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    byId('managed-apps-meta').textContent = apps.length === allApps.length
+      ? `${allApps.length} registered`
+      : `${apps.length} / ${allApps.length} shown`;
 
     managedEl.replaceChildren();
     if (!apps.length) {
       managedEl.append(el('p', {
         class: 'empty-msg',
-        text: 'No managed apps registered yet. Link a discovered PM2 process below, click Add app, or clone one with New from GitHub.',
+        text: allApps.length
+          ? 'No apps match the current filter.'
+          : 'No managed apps registered yet. Link a discovered PM2 process below, click Add app, or clone one with New from GitHub.',
       }));
     } else {
       for (const app of apps) {
@@ -1100,13 +1313,33 @@
     }
   }
 
-  async function openConfigFile(configId) {
+  function setConfigDirty(dirty) {
+    state.configDirty = Boolean(dirty);
+    const badge = byId('cfg-dirty-badge');
+    if (badge) badge.hidden = !state.configDirty;
+  }
+
+  async function openConfigFile(configId, { reveal = false, force = false } = {}) {
+    if (!force && state.configDirty && state.activeConfig && state.activeConfig.meta.id !== configId) {
+      const { confirmed } = await openConfirm({
+        title: 'Discard unsaved changes?',
+        desc: `Discard unsaved changes to ${state.activeConfig.meta.label}?`,
+        confirmLabel: 'Discard',
+        danger: true,
+      });
+      if (!confirmed) return;
+    }
     try {
-      const data = await apiFetch(`/api/admin/configs/${encodeURIComponent(configId)}`);
+      const qs = reveal ? '?reveal=1' : '';
+      const data = await apiFetch(`/api/admin/configs/${encodeURIComponent(configId)}${qs}`);
       state.activeConfig = data;
-      state.revealSecrets = false;
-      byId('cfg-reveal-secrets').checked = false;
-      state.configMode = data.meta.kind === 'env' ? 'kv' : 'raw';
+      state.revealSecrets = Boolean(data.secretsRevealed);
+      byId('cfg-reveal-secrets').checked = state.revealSecrets;
+      if (!reveal) {
+        state.configMode = data.meta.kind === 'env' ? 'kv' : 'raw';
+      }
+      setConfigDirty(false);
+      byId('cfg-diff-panel').hidden = true;
       renderConfigList();
       renderActiveConfig();
     } catch (err) {
@@ -1136,6 +1369,7 @@
 
     if (data.readError) showCfgStatus(data.readError, 'high');
     else if (!data.exists) showCfgStatus('File does not exist yet. Saving will create it.', 'watch');
+    else if (data.secretsMasked) showCfgStatus('Sensitive values are redacted on the server. Untouched secrets are preserved on save.', 'idle');
     else byId('cfg-status').hidden = true;
 
     for (const btn of document.querySelectorAll('#cfg-mode-group .range-btn')) {
@@ -1150,9 +1384,8 @@
       renderEnvRows(data.envEntries || []);
     } else {
       const ta = byId('cfg-raw-textarea');
-      const hasSecrets = data.meta.kind === 'env' && (data.envEntries || []).some((e) => e.sensitive);
-      if (hasSecrets && !state.revealSecrets) {
-        ta.value = '(Secrets hidden in Raw mode. Check "Reveal secrets" above to view and edit raw .env text.)';
+      if (data.meta.kind === 'env' && data.secretsMasked && !state.revealSecrets) {
+        ta.value = '(Secrets are redacted server-side in Raw mode. Check "Reveal secrets" above to load and edit raw .env text.)';
         ta.readOnly = true;
       } else {
         ta.value = data.content || '';
@@ -1182,20 +1415,44 @@
     const container = byId('cfg-kv-rows');
     container.replaceChildren();
     const writable = Boolean(state.activeConfig?.writable);
-    const onlyVars = entries.filter((e) => e.type === 'entry');
-    if (!onlyVars.length) container.append(el('p', { class: 'meta-text', text: 'No KEY=VALUE entries yet. Click Add variable.' }));
+    const search = (byId('cfg-kv-search')?.value || '').trim().toLowerCase();
+    const onlyVars = entries.filter((e) => e.type === 'entry' && (!search || String(e.key || '').toLowerCase().includes(search)));
+    if (!onlyVars.length) {
+      container.append(el('p', { class: 'meta-text', text: search ? 'No environment keys match filter.' : 'No KEY=VALUE entries yet. Click Add variable.' }));
+      return;
+    }
 
     for (const entry of onlyVars) {
+      const isServerMasked = Boolean(entry.masked && !state.revealSecrets && !entry._edited);
       const keyInput = el('input', { type: 'text', value: entry.key, readonly: !writable, 'aria-label': 'Environment variable name' });
       const valInput = el('input', {
-        type: entry.sensitive && !state.revealSecrets ? 'password' : 'text',
-        value: entry.value,
+        type: entry.sensitive && !state.revealSecrets && !entry._rowRevealed ? 'password' : 'text',
+        value: isServerMasked ? '' : entry.value,
+        placeholder: isServerMasked ? '•••••••• (saved — leave blank to keep)' : '',
         readonly: !writable,
-        class: entry.sensitive && !state.revealSecrets ? 'secret-masked' : '',
+        class: entry.sensitive && !state.revealSecrets && !entry._rowRevealed ? 'secret-masked' : '',
         'aria-label': `Value for ${entry.key}`,
       });
-      keyInput.addEventListener('input', () => { entry.key = keyInput.value; entry.sensitive = SENSITIVE_RE.test(entry.key); });
-      valInput.addEventListener('input', () => { entry.value = valInput.value; });
+      keyInput.addEventListener('input', () => {
+        entry.key = keyInput.value;
+        entry.sensitive = SENSITIVE_RE.test(entry.key);
+        setConfigDirty(true);
+      });
+      valInput.addEventListener('input', () => {
+        entry._edited = true;
+        entry.value = valInput.value;
+        setConfigDirty(true);
+      });
+      const copyBtn = el('button', {
+        type: 'button',
+        class: 'btn btn-sm',
+        text: 'Copy',
+        disabled: isServerMasked && !entry.value,
+        onclick: async () => {
+          try { await navigator.clipboard.writeText(entry.value || ''); showToast(`Copied ${entry.key}.`, 'ok'); }
+          catch { showToast('Clipboard unavailable.', 'watch'); }
+        },
+      });
       const rmBtn = el('button', {
         type: 'button',
         class: 'btn btn-sm btn-danger',
@@ -1204,10 +1461,11 @@
         onclick: () => {
           const idx = state.activeConfig.envEntries.indexOf(entry);
           if (idx !== -1) state.activeConfig.envEntries.splice(idx, 1);
+          setConfigDirty(true);
           renderEnvRows(state.activeConfig.envEntries);
         },
       });
-      container.append(el('div', { class: 'env-row' }, [keyInput, valInput, rmBtn]));
+      container.append(el('div', { class: 'env-row env-row-4' }, [keyInput, valInput, copyBtn, rmBtn]));
     }
   }
 
@@ -1215,15 +1473,48 @@
     const data = state.activeConfig;
     if (!data) return null;
     if (data.meta.kind === 'env' && state.configMode === 'kv') {
-      const lines = (data.envEntries || []).map((entry) => (entry.type === 'entry' ? `${entry.prefix || ''}${entry.key.trim()}=${entry.value}` : entry.raw))
-        .filter((l) => l !== undefined && l !== null);
+      const lines = (data.envEntries || []).map((entry) => {
+        if (entry.type !== 'entry') return entry.raw;
+        const val = (entry.masked && !state.revealSecrets && !entry._edited)
+          ? MASK_SENTINEL
+          : entry.value;
+        return `${entry.prefix || ''}${entry.key.trim()}=${val}`;
+      }).filter((l) => l !== undefined && l !== null);
       return `${lines.join('\n')}\n`;
     }
     const ta = byId('cfg-raw-textarea');
     if (ta.readOnly && data.meta.kind === 'env' && !state.revealSecrets) {
-      throw new Error('Toggle "Reveal secrets" before saving in Raw mode, or switch to Key / Value mode.');
+      throw new Error('Check "Reveal secrets" before editing in Raw mode, or switch to Key / Value mode.');
     }
     return ta.value;
+  }
+
+  async function previewConfigDiff() {
+    if (!state.activeConfig) return;
+    let content;
+    try { content = collectActiveConfigContent(); } catch (err) { showCfgStatus(err.message, 'high'); return; }
+    try {
+      const res = await apiFetch(`/api/admin/configs/${encodeURIComponent(state.activeConfig.meta.id)}/diff`, {
+        method: 'POST',
+        body: { content, revealSecrets: state.revealSecrets },
+      });
+      const panel = byId('cfg-diff-panel');
+      const title = byId('cfg-diff-title');
+      const out = byId('cfg-diff-output');
+      title.textContent = `Diff preview: +${res.additions} / -${res.deletions}${res.truncated ? ' (truncated)' : ''}`;
+      out.replaceChildren();
+      if (!res.additions && !res.deletions) {
+        out.append(el('span', { class: 'diff-line diff-ctx', text: '(No changes vs file on disk)' }));
+      } else {
+        for (const l of res.lines || []) {
+          const prefix = l.type === 'add' ? '+ ' : (l.type === 'del' ? '- ' : '  ');
+          out.append(el('span', { class: `diff-line diff-${l.type}`, text: `${prefix}${l.text}\n` }));
+        }
+      }
+      panel.hidden = false;
+    } catch (err) {
+      showCfgStatus(`Diff failed: ${err.message}`, 'high');
+    }
   }
 
   async function saveActiveConfig(reloadCaddy = false) {
@@ -1249,7 +1540,8 @@
       const notes = [`Saved ${res.meta.label}.`];
       if (res.backupName) notes.push(`Backup: ${res.backupName}`);
       if (res.reloadResult) notes.push(`Reload: ${res.reloadResult.ok ? 'OK' : `FAILED (${res.reloadResult.output})`}`);
-      await openConfigFile(state.activeConfig.meta.id);
+      setConfigDirty(false);
+      await openConfigFile(state.activeConfig.meta.id, { reveal: state.revealSecrets, force: true });
       showCfgStatus(notes.join(' · '), res.reloadResult && !res.reloadResult.ok ? 'high' : 'ok');
     } catch (err) {
       const detail = err.data?.validation?.output ? `\n${err.data.validation.output}` : '';
@@ -1283,7 +1575,8 @@
     if (!confirmed) return;
     try {
       await apiFetch(`/api/admin/configs/${encodeURIComponent(configId)}/restore`, { method: 'POST', body: { backupName } });
-      await openConfigFile(configId);
+      setConfigDirty(false);
+      await openConfigFile(configId, { force: true });
       showCfgStatus(`Restored snapshot ${backupName}.`, 'ok');
     } catch (err) {
       showCfgStatus(`Restore failed: ${err.message}`, 'high');
@@ -1560,14 +1853,14 @@
     const maxBytes = Math.max(1, ...dirs.map((d) => d.bytes || 0));
     for (const d of dirs) {
       const pct = Math.min(100, Math.round(((d.bytes || 0) / maxBytes) * 100));
+      const barFill = el('div', { class: 'storage-bar-fill' });
+      barFill.style.width = `${pct}%`;
       list.append(el('div', { class: 'storage-row' }, [
         el('div', {}, [
           el('div', { class: 'op-primary', text: d.label }),
           el('div', { class: 'op-secondary', text: d.exists ? d.path : `${d.path} (missing)` }),
         ]),
-        el('div', { class: 'storage-bar-track' }, [
-          el('div', { class: 'storage-bar-fill', style: `width:${pct}%` }),
-        ]),
+        el('div', { class: 'storage-bar-track' }, [barFill]),
         el('div', { class: 'storage-size', text: GB().fmtBytes(d.bytes || 0) }),
       ]));
     }
@@ -1670,20 +1963,275 @@
     }
   }
 
-  function renderAudit(entries) {
-    const elList = byId('audit-list');
-    elList.replaceChildren();
-    byId('audit-meta').textContent = `${entries.length} events`;
-    if (!entries.length) {
-      elList.append(el('p', { class: 'empty-msg', text: 'No operator events recorded yet.' }));
+  // ── Security & Bot View ───────────────────────────────────────────────
+
+  async function loadSecurity() {
+    try {
+      const data = await apiFetch('/api/admin/security');
+      state.securityData = data;
+      state.totpEnabled = Boolean(data.totp?.enabled);
+      renderSecurity(data);
+    } catch (err) {
+      showBanner(`Could not load security center: ${err.message}`);
+    }
+  }
+
+  function renderSvgSafely(container, svgMarkup) {
+    container.replaceChildren();
+    if (!svgMarkup) return;
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(String(svgMarkup), 'image/svg+xml');
+      const svg = doc.documentElement;
+      if (svg && svg.nodeName.toLowerCase() === 'svg') {
+        container.append(document.importNode(svg, true));
+      }
+    } catch { /* ignore invalid svg */ }
+  }
+
+  function renderSecurity(data) {
+    // Posture checklist
+    const postureEl = byId('sec-posture-list');
+    postureEl.replaceChildren();
+    const posture = data.posture || [];
+    const okCount = posture.filter((p) => p.status === 'ok').length;
+    const highCount = posture.filter((p) => p.status === 'high').length;
+    byId('sec-posture-meta').textContent = `${okCount} / ${posture.length} hardened`;
+    setNavBadge('nav-badge-security', highCount, 'high');
+    for (const item of posture) {
+      const badgeWord = item.status === 'ok' ? 'OK' : (item.status === 'watch' ? 'WARN' : 'RISK');
+      postureEl.append(el('div', { class: 'posture-item', 'data-state': item.status === 'ok' ? 'idle' : item.status }, [
+        el('div', {}, [
+          el('div', { class: 'op-primary', text: item.label }),
+          el('div', { class: 'op-secondary', text: item.detail }),
+        ]),
+        makeBadge(badgeWord, item.status),
+      ]));
+    }
+
+    // TOTP 2FA
+    const totpOn = Boolean(data.totp?.enabled);
+    const tBadge = byId('sec-totp-badge');
+    tBadge.textContent = totpOn ? 'ENABLED' : 'OFF';
+    tBadge.dataset.state = totpOn ? 'ok' : 'watch';
+    byId('sec-totp-desc').textContent = totpOn
+      ? `Enabled (${data.totp.recoveryRemaining ?? 0} recovery code(s) remaining).`
+      : 'Protect logins with RFC 6238 authenticator codes generated offline on this VPS.';
+    byId('sec-totp-off-actions').hidden = totpOn;
+    byId('sec-totp-disable-form').hidden = !totpOn;
+    byId('sec-pw-totp-field').hidden = !totpOn;
+
+    // Interactive Bot
+    const bot = data.bot || {};
+    const bBadge = byId('sec-bot-badge');
+    const bState = bot.state || 'unconfigured';
+    bBadge.textContent = bState.toUpperCase();
+    bBadge.dataset.state = (bState === 'polling' || bState === 'webhook') ? 'ok'
+      : (bState === 'conflict' || bState === 'error' ? 'high' : 'idle');
+    byId('sec-bot-meta').textContent = bot.configured
+      ? `Mode: ${bot.mode} · ${bot.allowedCount} allowed numeric ID(s) · ${bot.commandsHandled || 0} command(s) handled`
+      : 'Not configured — add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env';
+    const bErr = byId('sec-bot-error');
+    if (bot.lastError) {
+      bErr.textContent = bot.lastError;
+      bErr.hidden = false;
+    } else {
+      bErr.hidden = true;
+    }
+    byId('sec-bot-mode').value = bot.mode || 'polling';
+    byId('sec-bot-enabled').checked = Boolean(bot.enabled);
+    byId('sec-bot-mutations').checked = Boolean(bot.allowMutations);
+    byId('sec-bot-alert-unauth').checked = Boolean(bot.alertUnauthorized);
+    byId('sec-bot-wh-url').value = `${window.location.origin}${bot.webhookPath || '/api/webhooks/telegram'}`;
+    byId('sec-bot-restart').disabled = !bot.configured;
+
+    // Watchdog snooze readout
+    const wd = data.watchdog || {};
+    byId('sec-wd-snooze-meta').textContent = wd.snoozed
+      ? `Muted until ${formatTs(wd.snoozedUntil)}`
+      : 'Alerts active';
+
+    const cmdList = byId('sec-bot-cmds-list');
+    cmdList.replaceChildren();
+    const cmds = bot.recentCommands || [];
+    if (!cmds.length) {
+      cmdList.append(el('p', { class: 'empty-msg', text: 'No interactive bot commands handled yet in this session.' }));
+    } else {
+      for (const c of cmds.slice(0, 10)) {
+        cmdList.append(el('div', { class: 'op-row op-row-simple' }, [
+          el('div', {}, [
+            el('div', { class: 'op-primary', text: c.command }),
+            el('div', { class: 'op-secondary', text: `${formatTs(c.ts)} · user ${c.userId}` }),
+          ]),
+          makeBadge((c.status || 'ok').toUpperCase(), c.status === 'ok' ? 'ok' : 'high'),
+        ]));
+      }
+    }
+
+    // Active Sessions
+    const sessList = byId('sec-sessions-list');
+    const sessions = data.sessions || [];
+    byId('sec-sessions-meta').textContent = `${sessions.length} active`;
+    sessList.replaceChildren();
+    if (!sessions.length) {
+      sessList.append(el('p', { class: 'empty-msg', text: 'No active sessions found.' }));
+    } else {
+      for (const s of sessions) {
+        sessList.append(el('div', { class: 'op-row op-row-simple session-row' }, [
+          el('div', {}, [
+            el('div', { class: 'op-primary' }, [
+              el('span', { text: `${s.ip || 'unknown IP'}` }),
+              s.isCurrent ? makeBadge('CURRENT', 'ok') : null,
+              el('span', { class: 'tag', text: s.idPrefix }),
+            ]),
+            el('div', { class: 'op-secondary', text: `${s.userAgent || 'Browser'} · active ${formatTs(s.lastSeenAt)} · exp ${formatTs(s.expiresAt)}` }),
+          ]),
+          el('div', { class: 'op-actions' }, [
+            el('button', {
+              type: 'button',
+              class: 'btn btn-sm btn-danger',
+              text: s.isCurrent ? 'Sign out' : 'Revoke',
+              onclick: async () => {
+                const { confirmed } = await openConfirm({
+                  title: s.isCurrent ? 'Revoke current session' : `Revoke session ${s.idPrefix}`,
+                  desc: `Signs out ${s.ip || 'this device'}.`,
+                  confirmLabel: 'Revoke',
+                  danger: true,
+                });
+                if (!confirmed) return;
+                const r = await apiFetch(`/api/admin/security/sessions/${encodeURIComponent(s.idPrefix)}`, { method: 'DELETE' });
+                if (r.isSelf) {
+                  applyAuthState({ authenticated: false, username: null, configured: state.configured, httpWarning: state.httpWarning, csrfToken: null });
+                } else {
+                  showToast('Session revoked.', 'ok');
+                  loadSecurity();
+                }
+              },
+            }),
+          ]),
+        ]));
+      }
+    }
+  }
+
+  // ── Command Palette (Cmd/Ctrl+K) ──────────────────────────────────────
+
+  function buildPaletteItems() {
+    const items = [
+      ...TABS.map((t, idx) => ({ cat: 'Tab', label: `Go to ${t.charAt(0).toUpperCase() + t.slice(1)}`, hint: String(idx + 1), run: () => switchTab(t) })),
+      { cat: 'Theme', label: 'Toggle Day / Night mode', hint: 'T', run: () => byId('theme-toggle')?.click() },
+      { cat: 'Action', label: 'Refresh active view', hint: 'R', run: () => switchTab(state.tab, false) },
+      { cat: 'Hermes', label: 'Restart Hermes Gateway', hint: '', run: () => triggerHermesAction('restart') },
+      { cat: 'Security', label: 'Open TOTP 2FA & Bot controls', hint: '', run: () => switchTab('security') },
+      { cat: 'Security', label: 'Snooze Watchdog alerts (1h)', hint: '', run: () => snoozeWatchdog(60) },
+      { cat: 'Security', label: 'Check SSL certificates now', hint: '', run: () => byId('audit-ssl-check-btn')?.click() },
+    ];
+    for (const app of state.appsData?.apps || []) {
+      if (app.repoPath) items.push({ cat: 'Deploy', label: `Deploy ${app.name}`, hint: app.branch || 'main', run: () => { switchTab('apps'); triggerDeploy(app); } });
+      if (app.pm2Name) items.push({ cat: 'Logs', label: `View logs: ${app.pm2Name}`, hint: 'PM2', run: () => { switchTab('apps'); viewPm2Logs(app.pm2Name); } });
+    }
+    for (const cfg of state.configsList || []) {
+      items.push({ cat: 'Config', label: `Edit ${cfg.label}`, hint: cfg.group, run: () => { switchTab('configs'); openConfigFile(cfg.id); } });
+    }
+    return items;
+  }
+
+  function renderPaletteList() {
+    const q = (byId('cmd-palette-input')?.value || '').trim().toLowerCase();
+    const list = byId('cmd-palette-list');
+    const all = buildPaletteItems();
+    const filtered = q ? all.filter((i) => `${i.cat} ${i.label} ${i.hint}`.toLowerCase().includes(q)) : all;
+    state.paletteItems = filtered;
+    if (state.paletteIndex >= filtered.length) state.paletteIndex = 0;
+    list.replaceChildren();
+    if (!filtered.length) {
+      list.append(el('p', { class: 'empty-msg', text: 'No matching commands.' }));
       return;
     }
-    for (const a of entries) {
-      const badgeState = a.status === 'ok' || a.status === 'success' ? 'ok' : (a.status === 'failed' || a.status === 'locked' || a.status === 'high' ? 'high' : 'idle');
+    filtered.forEach((item, idx) => {
+      list.append(el('button', {
+        type: 'button',
+        class: 'palette-item',
+        role: 'option',
+        'aria-selected': idx === state.paletteIndex ? 'true' : 'false',
+        onclick: () => { closeCommandPalette(); item.run(); },
+      }, [
+        el('span', { text: item.label }),
+        el('span', { class: 'palette-cat', text: item.hint ? `${item.cat} · ${item.hint}` : item.cat }),
+      ]));
+    });
+  }
+
+  function openCommandPalette() {
+    if (!state.authenticated) return;
+    state.lastFocusedEl = document.activeElement;
+    const dlg = byId('cmd-palette-dialog');
+    const inp = byId('cmd-palette-input');
+    inp.value = '';
+    state.paletteIndex = 0;
+    renderPaletteList();
+    if (!dlg.open) dlg.showModal();
+    setTimeout(() => inp.focus(), 10);
+  }
+
+  function closeCommandPalette() {
+    const dlg = byId('cmd-palette-dialog');
+    if (dlg.open) dlg.close();
+  }
+
+  async function snoozeWatchdog(minutes) {
+    try {
+      await apiFetch('/api/admin/watchdog/snooze', { method: 'POST', body: { minutes } });
+      showToast(minutes > 0 ? `Watchdog alerts snoozed for ${minutes}m.` : 'Watchdog alerts resumed.', 'ok');
+      if (state.tab === 'security') loadSecurity();
+      loadOverviewSummary();
+    } catch (err) {
+      showBanner(`Watchdog snooze failed: ${err.message}`);
+    }
+  }
+
+  function exportAudit(format = 'json') {
+    const rows = getFilteredAuditEntries();
+    if (!rows.length) { showToast('No audit entries to export.', 'watch'); return; }
+    if (format === 'csv') {
+      const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const header = ['timestamp', 'action', 'target', 'status', 'actor', 'ip', 'detail'].join(',');
+      const lines = rows.map((a) => [new Date(a.ts).toISOString(), a.action, a.target, a.status, a.actor, a.ip, a.detail].map(esc).join(','));
+      downloadTextFile(`server-monitor-audit-${Date.now()}.csv`, `${header}\n${lines.join('\n')}\n`);
+    } else {
+      downloadTextFile(`server-monitor-audit-${Date.now()}.json`, JSON.stringify(rows, null, 2));
+    }
+    showToast(`Exported ${rows.length} audit entry(s) as ${format.toUpperCase()}.`, 'ok');
+  }
+
+  function getFilteredAuditEntries() {
+    const q = (byId('audit-search')?.value || '').trim().toLowerCase();
+    const st = (byId('audit-status-filter')?.value || '').trim().toLowerCase();
+    return (state.auditEntries || []).filter((a) => {
+      if (st && String(a.status || '').toLowerCase() !== st) return false;
+      if (q && !`${a.action} ${a.target} ${a.actor} ${a.detail} ${a.ip}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }
+
+  function renderAudit(entries) {
+    if (Array.isArray(entries)) state.auditEntries = entries;
+    const filtered = getFilteredAuditEntries();
+    const elList = byId('audit-list');
+    elList.replaceChildren();
+    byId('audit-meta').textContent = filtered.length === state.auditEntries.length
+      ? `${state.auditEntries.length} events`
+      : `${filtered.length} / ${state.auditEntries.length} events`;
+    if (!filtered.length) {
+      elList.append(el('p', { class: 'empty-msg', text: state.auditEntries.length ? 'No events match filter.' : 'No operator events recorded yet.' }));
+      return;
+    }
+    for (const a of filtered) {
+      const badgeState = a.status === 'ok' || a.status === 'success' ? 'ok' : (a.status === 'failed' || a.status === 'locked' || a.status === 'blocked' || a.status === 'high' ? 'high' : 'idle');
       elList.append(el('div', { class: 'op-row op-row-simple' }, [
         el('div', {}, [
           el('div', { class: 'op-primary', text: `${a.action} · ${a.target}` }),
-          el('div', { class: 'op-secondary', text: `${formatTs(a.ts)} · ${a.actor}${a.detail ? ` · ${a.detail}` : ''}` }),
+          el('div', { class: 'op-secondary', text: `${formatTs(a.ts)} · ${a.actor}${a.ip ? ` (${a.ip})` : ''}${a.detail ? ` · ${a.detail}` : ''}` }),
         ]),
         makeBadge(a.status.toUpperCase(), badgeState),
       ]));
@@ -1718,10 +2266,14 @@
     const wd = s.watchdog || {};
     byId('wd-enabled').checked = wd.enabled !== false;
     byId('wd-recovery').checked = wd.notifyRecovery !== false;
+    byId('wd-autoheal-hermes').checked = Boolean(wd.autoHealHermes);
+    byId('wd-autoheal-pm2').checked = Boolean(wd.autoHealPm2);
     byId('wd-metric-sustain').value = wd.metricSustainSec ?? 60;
     byId('wd-service-sustain').value = wd.serviceSustainSec ?? 15;
     byId('wd-cooldown').value = wd.cooldownMin ?? 30;
     byId('wd-ssl-days').value = wd.sslWarnDays ?? 14;
+    byId('wd-autoheal-max').value = wd.autoHealMaxPerHour ?? 3;
+    byId('sec-idle-timeout').value = s.security?.idleTimeoutMin ?? 480;
 
     byId('st-hm-bin').value = s.hermes.bin || '';
     byId('st-hm-home').value = s.hermes.home || '';
@@ -1745,6 +2297,9 @@
     byId('nt-service').checked = Boolean(s.notifications.onServiceAction);
     byId('nt-config').checked = Boolean(s.notifications.onConfigSave);
     byId('nt-caddy').checked = Boolean(s.notifications.onCaddyReload);
+    byId('nt-security').checked = s.notifications.onSecurityAlert !== false;
+    byId('nt-new-ip').checked = s.notifications.onLoginNewIp !== false;
+    byId('nt-bot-cmd').checked = Boolean(s.notifications.onBotCommand);
   }
 
   // ── Event Wiring ──────────────────────────────────────────────────────
@@ -1761,22 +2316,67 @@
     byId('signin-close').addEventListener('click', closeSigninDialog);
     byId('signin-cancel').addEventListener('click', closeSigninDialog);
 
+    byId('login-back-btn').addEventListener('click', () => {
+      byId('login-error').hidden = true;
+      setLoginStep('cred');
+    });
+
     byId('signin-form').addEventListener('submit', async (evt) => {
       evt.preventDefault();
       const btn = byId('login-submit');
       const errEl = byId('login-error');
       errEl.hidden = true;
+
+      if (state.loginChallengeToken) {
+        setButtonBusy(btn, true, 'Verifying…');
+        try {
+          const code = byId('login-totp-code').value.trim();
+          const res = await apiFetch('/api/auth/verify-totp', {
+            method: 'POST',
+            body: { challengeToken: state.loginChallengeToken, code },
+          });
+          byId('login-totp-code').value = '';
+          state.loginChallengeToken = null;
+          closeSigninDialog();
+          const me = await apiFetch('/api/auth/me');
+          applyAuthState(me);
+          if (typeof res.remainingRecovery === 'number') {
+            showToast(`Signed in with recovery code (${res.remainingRecovery} left).`, 'watch');
+          }
+          switchTab(window.location.hash.replace(/^#/, '') || 'overview');
+        } catch (err) {
+          errEl.textContent = err.message;
+          errEl.hidden = false;
+        } finally {
+          setButtonBusy(btn, false);
+        }
+        return;
+      }
+
       setButtonBusy(btn, true, 'Signing in…');
       try {
-        await apiFetch('/api/auth/login', { method: 'POST', body: { username: byId('login-username').value.trim(), password: byId('login-password').value } });
+        const res = await apiFetch('/api/auth/login', {
+          method: 'POST',
+          body: { username: byId('login-username').value.trim(), password: byId('login-password').value },
+        });
+        if (res.requiresTotp && res.challengeToken) {
+          state.loginChallengeToken = res.challengeToken;
+          byId('login-password').value = '';
+          setLoginStep('totp');
+          return;
+        }
         byId('login-password').value = '';
         closeSigninDialog();
         const me = await apiFetch('/api/auth/me');
         applyAuthState(me);
         switchTab(window.location.hash.replace(/^#/, '') || 'overview');
       } catch (err) {
-        errEl.textContent = err.message;
-        errEl.hidden = false;
+        if (err.status === 429 && err.data?.retryAfterSec) {
+          startLockoutCountdown(err.data.retryAfterSec);
+        } else {
+          errEl.textContent = err.message;
+          errEl.hidden = false;
+        }
       } finally {
         setButtonBusy(btn, false);
       }
@@ -1784,7 +2384,7 @@
 
     byId('signout-btn').addEventListener('click', async () => {
       try { await apiFetch('/api/auth/logout', { method: 'POST' }); } finally {
-        applyAuthState({ authenticated: false, username: null, configured: state.configured, httpWarning: state.httpWarning });
+        applyAuthState({ authenticated: false, username: null, configured: state.configured, httpWarning: state.httpWarning, csrfToken: null });
         GB().refreshStats();
       }
     });
@@ -1797,9 +2397,29 @@
     byId('confirm-form').addEventListener('submit', (evt) => { evt.preventDefault(); closeConfirm(true); });
     byId('confirm-dialog').addEventListener('cancel', (evt) => { evt.preventDefault(); closeConfirm(false); });
 
-    for (const btn of document.querySelectorAll('.nav-tab')) {
+    const navTabs = Array.from(document.querySelectorAll('.nav-tab'));
+    navTabs.forEach((btn, idx) => {
       btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+      btn.addEventListener('keydown', (evt) => {
+        if (evt.key === 'ArrowRight') {
+          evt.preventDefault();
+          const next = navTabs[(idx + 1) % navTabs.length];
+          next.focus();
+          switchTab(next.dataset.tab);
+        } else if (evt.key === 'ArrowLeft') {
+          evt.preventDefault();
+          const prev = navTabs[(idx - 1 + navTabs.length) % navTabs.length];
+          prev.focus();
+          switchTab(prev.dataset.tab);
+        }
+      });
+    });
+
+    for (const tile of document.querySelectorAll('[data-jump-tab]')) {
+      tile.addEventListener('click', () => switchTab(tile.dataset.jumpTab));
     }
+    byId('wd-quick-snooze').addEventListener('click', () => snoozeWatchdog(60));
+    byId('wd-quick-open').addEventListener('click', () => switchTab('security'));
 
     byId('gw-quick-restart').addEventListener('click', () => triggerHermesAction('restart'));
     for (const btn of document.querySelectorAll('#range-switcher .range-btn')) {
@@ -1990,11 +2610,261 @@
 
     // Configs
     byId('cfg-list-refresh').addEventListener('click', () => loadConfigList());
-    byId('cfg-reload-disk').addEventListener('click', () => state.activeConfig && openConfigFile(state.activeConfig.meta.id));
+    byId('cfg-reload-disk').addEventListener('click', () => state.activeConfig && openConfigFile(state.activeConfig.meta.id, { reveal: state.revealSecrets, force: true }));
     byId('cfg-save').addEventListener('click', () => saveActiveConfig(false));
     byId('cfg-save-reload').addEventListener('click', () => saveActiveConfig(true));
     byId('cfg-validate-caddy').addEventListener('click', validateCaddyDraft);
-    byId('cfg-reveal-secrets').addEventListener('change', (evt) => { state.revealSecrets = evt.target.checked; renderActiveConfig(); });
+    byId('cfg-reveal-secrets').addEventListener('change', async (evt) => {
+      if (!state.activeConfig) return;
+      const wantReveal = evt.target.checked;
+      if (state.activeConfig.meta.kind === 'env' && wantReveal && state.activeConfig.secretsMasked) {
+        await openConfigFile(state.activeConfig.meta.id, { reveal: true, force: true });
+      } else if (state.activeConfig.meta.kind === 'env' && !wantReveal && state.activeConfig.secretsRevealed) {
+        await openConfigFile(state.activeConfig.meta.id, { reveal: false, force: true });
+      } else {
+        state.revealSecrets = wantReveal;
+        renderActiveConfig();
+      }
+    });
+    byId('cfg-diff-btn').addEventListener('click', previewConfigDiff);
+    byId('cfg-diff-close').addEventListener('click', () => { byId('cfg-diff-panel').hidden = true; });
+    byId('cfg-kv-search').addEventListener('input', () => {
+      if (state.activeConfig?.envEntries) renderEnvRows(state.activeConfig.envEntries);
+    });
+    byId('cfg-raw-textarea').addEventListener('input', () => {
+      if (!byId('cfg-raw-textarea').readOnly) setConfigDirty(true);
+    });
+
+    // Apps filter/search & console tools
+    byId('apps-search').addEventListener('input', (evt) => {
+      state.appsSearch = evt.target.value;
+      if (state.appsData) renderApps(state.appsData);
+    });
+    for (const btn of document.querySelectorAll('#apps-filter-group .range-btn')) {
+      btn.addEventListener('click', () => {
+        state.appsFilter = btn.dataset.appsFilter;
+        for (const b of document.querySelectorAll('#apps-filter-group .range-btn')) {
+          b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+        }
+        if (state.appsData) renderApps(state.appsData);
+      });
+    }
+    byId('apps-console-regex').addEventListener('change', () => applyLogFilter('apps', 'apps-console-output', 'apps-console-filter', 'apps-console-count'));
+    byId('apps-console-jump').addEventListener('click', () => {
+      const out = byId('apps-console-output');
+      out.scrollTop = out.scrollHeight;
+      byId('apps-console-jump').hidden = true;
+    });
+    byId('apps-console-clear').addEventListener('click', () => setBuffer('apps', '', 'apps-console-output', 'apps-console-filter', 'apps-console-count'));
+    byId('apps-console-download').addEventListener('click', () => downloadTextFile(`server-monitor-console-${Date.now()}.log`, state.buffers.apps || ''));
+    byId('apps-console-output').addEventListener('scroll', () => {
+      if (isNearBottom(byId('apps-console-output'))) byId('apps-console-jump').hidden = true;
+    });
+
+    // Command Palette
+    byId('cmd-palette-btn').addEventListener('click', openCommandPalette);
+    byId('cmd-palette-close').addEventListener('click', closeCommandPalette);
+    byId('cmd-palette-input').addEventListener('input', () => { state.paletteIndex = 0; renderPaletteList(); });
+    byId('cmd-palette-input').addEventListener('keydown', (evt) => {
+      if (evt.key === 'ArrowDown') {
+        evt.preventDefault();
+        state.paletteIndex = Math.min(state.paletteItems.length - 1, state.paletteIndex + 1);
+        renderPaletteList();
+      } else if (evt.key === 'ArrowUp') {
+        evt.preventDefault();
+        state.paletteIndex = Math.max(0, state.paletteIndex - 1);
+        renderPaletteList();
+      } else if (evt.key === 'Enter' && state.paletteItems[state.paletteIndex]) {
+        evt.preventDefault();
+        const chosen = state.paletteItems[state.paletteIndex];
+        closeCommandPalette();
+        chosen.run();
+      }
+    });
+
+    // Security & Bot View
+    byId('sec-refresh-btn').addEventListener('click', loadSecurity);
+    byId('sec-totp-start-btn').addEventListener('click', async () => {
+      try {
+        const res = await apiFetch('/api/admin/security/totp/setup', { method: 'POST' });
+        renderSvgSafely(byId('sec-totp-qr'), res.qrSvg);
+        byId('sec-totp-secret').textContent = res.secret;
+        byId('sec-totp-setup-box').hidden = false;
+        byId('sec-totp-off-actions').hidden = true;
+        byId('sec-totp-confirm-code').focus();
+      } catch (err) { showBanner(`TOTP setup failed: ${err.message}`); }
+    });
+    byId('sec-totp-cancel-btn').addEventListener('click', () => {
+      byId('sec-totp-setup-box').hidden = true;
+      byId('sec-totp-off-actions').hidden = false;
+    });
+    byId('sec-totp-copy-secret').addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(byId('sec-totp-secret').textContent); showToast('TOTP secret copied.', 'ok'); }
+      catch { showToast('Clipboard unavailable.', 'watch'); }
+    });
+    byId('sec-totp-confirm-form').addEventListener('submit', async (evt) => {
+      evt.preventDefault();
+      try {
+        const code = byId('sec-totp-confirm-code').value.trim();
+        const res = await apiFetch('/api/admin/security/totp/confirm', { method: 'POST', body: { code } });
+        state.totpRecoveryCodes = res.recoveryCodes || [];
+        byId('sec-totp-setup-box').hidden = true;
+        const grid = byId('sec-totp-recovery-list');
+        grid.replaceChildren();
+        for (const c of state.totpRecoveryCodes) grid.append(el('div', { class: 'recovery-code', text: c }));
+        byId('sec-totp-recovery-box').hidden = false;
+        showToast('TOTP 2FA enabled! Save your recovery codes.', 'ok');
+        loadSecurity();
+      } catch (err) { showBanner(`TOTP confirm failed: ${err.message}`); }
+    });
+    byId('sec-totp-copy-recovery').addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(state.totpRecoveryCodes.join('\n')); showToast('Recovery codes copied.', 'ok'); }
+      catch { showToast('Clipboard unavailable.', 'watch'); }
+    });
+    byId('sec-totp-recovery-done').addEventListener('click', () => {
+      byId('sec-totp-recovery-box').hidden = true;
+      state.totpRecoveryCodes = [];
+    });
+    byId('sec-totp-disable-form').addEventListener('submit', async (evt) => {
+      evt.preventDefault();
+      const { confirmed } = await openConfirm({
+        title: 'Disable TOTP 2FA',
+        desc: 'Logins will only require username and password.',
+        confirmLabel: 'Disable 2FA',
+        danger: true,
+      });
+      if (!confirmed) return;
+      try {
+        await apiFetch('/api/admin/security/totp/disable', {
+          method: 'POST',
+          body: { password: byId('sec-totp-dis-pass').value, code: byId('sec-totp-dis-code').value.trim() },
+        });
+        byId('sec-totp-dis-pass').value = '';
+        byId('sec-totp-dis-code').value = '';
+        showToast('TOTP 2FA disabled.', 'watch');
+        loadSecurity();
+      } catch (err) { showBanner(`Could not disable TOTP: ${err.message}`); }
+    });
+
+    byId('sec-pw-form').addEventListener('submit', async (evt) => {
+      evt.preventDefault();
+      const btn = byId('sec-pw-submit');
+      setButtonBusy(btn, true, 'Updating…');
+      try {
+        const res = await apiFetch('/api/admin/security/password', {
+          method: 'POST',
+          body: {
+            currentPassword: byId('sec-pw-current').value,
+            newPassword: byId('sec-pw-new').value,
+            code: byId('sec-pw-code').value.trim(),
+          },
+        });
+        byId('sec-pw-current').value = '';
+        byId('sec-pw-new').value = '';
+        byId('sec-pw-code').value = '';
+        showToast(`Password updated (${res.revokedSessions || 0} other session(s) revoked).`, 'ok');
+        loadSecurity();
+      } catch (err) { showBanner(`Password update failed: ${err.message}`); } finally { setButtonBusy(btn, false); }
+    });
+
+    byId('sec-bot-form').addEventListener('submit', async (evt) => {
+      evt.preventDefault();
+      const btn = byId('sec-bot-save');
+      setButtonBusy(btn, true, 'Saving…');
+      try {
+        await apiFetch('/api/admin/bot', {
+          method: 'PUT',
+          body: {
+            mode: byId('sec-bot-mode').value,
+            enabled: byId('sec-bot-enabled').checked,
+            allowMutations: byId('sec-bot-mutations').checked,
+            alertUnauthorized: byId('sec-bot-alert-unauth').checked,
+          },
+        });
+        showToast('Telegram bot settings saved.', 'ok');
+        loadSecurity();
+      } catch (err) { showBanner(`Could not save bot settings: ${err.message}`); } finally { setButtonBusy(btn, false); }
+    });
+    byId('sec-bot-restart').addEventListener('click', async () => {
+      try {
+        await apiFetch('/api/admin/bot/restart', { method: 'POST' });
+        showToast('Bot transport restarted.', 'ok');
+        loadSecurity();
+      } catch (err) { showBanner(`Bot restart failed: ${err.message}`); }
+    });
+    byId('sec-bot-rotate-wh').addEventListener('click', async () => {
+      const { confirmed } = await openConfirm({
+        title: 'Rotate Telegram webhook secret',
+        desc: 'Generates a new X-Telegram-Bot-Api-Secret-Token for /api/webhooks/telegram.',
+        confirmLabel: 'Rotate',
+      });
+      if (!confirmed) return;
+      try {
+        const res = await apiFetch('/api/admin/bot/webhook/rotate', { method: 'POST' });
+        try { await navigator.clipboard.writeText(res.webhookSecret); showToast('New webhook secret copied to clipboard.', 'ok'); }
+        catch { showToast(`Rotated webhook secret: ${res.webhookSecret}`, 'watch', { durationMs: 12000 }); }
+        loadSecurity();
+      } catch (err) { showBanner(`Rotate failed: ${err.message}`); }
+    });
+    for (const btn of document.querySelectorAll('[data-snooze]')) {
+      btn.addEventListener('click', () => snoozeWatchdog(Number(btn.dataset.snooze)));
+    }
+    byId('sec-revoke-others').addEventListener('click', async () => {
+      const { confirmed } = await openConfirm({
+        title: 'Revoke other sessions',
+        desc: 'Signs out all other devices while keeping this browser signed in.',
+        confirmLabel: 'Revoke others',
+        danger: true,
+      });
+      if (!confirmed) return;
+      try {
+        const r = await apiFetch('/api/admin/security/sessions/revoke-others', { method: 'POST' });
+        showToast(`Revoked ${r.removed || 0} other session(s).`, 'ok');
+        loadSecurity();
+      } catch (err) { showBanner(err.message); }
+    });
+    byId('sec-revoke-all').addEventListener('click', () => byId('st-logout-all').click());
+
+    // Audit filters & export
+    byId('audit-search').addEventListener('input', () => renderAudit());
+    byId('audit-status-filter').addEventListener('change', () => renderAudit());
+    byId('audit-export-json').addEventListener('click', () => exportAudit('json'));
+    byId('audit-export-csv').addEventListener('click', () => exportAudit('csv'));
+
+    // Global keyboard shortcuts
+    window.addEventListener('keydown', (evt) => {
+      const tag = (document.activeElement?.tagName || '').toLowerCase();
+      const inInput = tag === 'input' || tag === 'textarea' || tag === 'select';
+      if ((evt.metaKey || evt.ctrlKey) && evt.key.toLowerCase() === 'k' && state.authenticated) {
+        evt.preventDefault();
+        openCommandPalette();
+        return;
+      }
+      if ((evt.metaKey || evt.ctrlKey) && evt.key.toLowerCase() === 's' && state.tab === 'configs' && state.activeConfig) {
+        evt.preventDefault();
+        saveActiveConfig(false);
+        return;
+      }
+      if (inInput || document.querySelector('dialog[open]')) return;
+      if (evt.key.toLowerCase() === 't') {
+        byId('theme-toggle')?.click();
+      } else if (state.authenticated && evt.key.toLowerCase() === 'r') {
+        switchTab(state.tab, false);
+      } else if (state.authenticated && /^[1-8]$/.test(evt.key)) {
+        switchTab(TABS[Number(evt.key) - 1]);
+      } else if (state.authenticated && evt.key === '/') {
+        if (state.tab === 'apps') { evt.preventDefault(); byId('apps-search').focus(); }
+        else if (state.tab === 'audit') { evt.preventDefault(); byId('audit-search').focus(); }
+      }
+    });
+
+    window.addEventListener('beforeunload', (evt) => {
+      if (state.configDirty) {
+        evt.preventDefault();
+        evt.returnValue = '';
+      }
+    });
+
     for (const btn of document.querySelectorAll('#cfg-mode-group .range-btn')) {
       btn.addEventListener('click', () => {
         if (!state.activeConfig || state.activeConfig.meta.kind !== 'env') return;
@@ -2025,7 +2895,8 @@
     byId('cfg-kv-add').addEventListener('click', () => {
       if (!state.activeConfig) return;
       if (!state.activeConfig.envEntries) state.activeConfig.envEntries = [];
-      state.activeConfig.envEntries.push({ index: state.activeConfig.envEntries.length, type: 'entry', prefix: '', key: '', value: '', sensitive: false, raw: '' });
+      state.activeConfig.envEntries.push({ index: state.activeConfig.envEntries.length, type: 'entry', prefix: '', key: '', value: '', sensitive: false, raw: '', _edited: true });
+      setConfigDirty(true);
       renderEnvRows(state.activeConfig.envEntries);
     });
 
@@ -2114,10 +2985,16 @@
             watchdog: {
               enabled: byId('wd-enabled').checked,
               notifyRecovery: byId('wd-recovery').checked,
+              autoHealHermes: byId('wd-autoheal-hermes').checked,
+              autoHealPm2: byId('wd-autoheal-pm2').checked,
               metricSustainSec: Number(byId('wd-metric-sustain').value),
               serviceSustainSec: Number(byId('wd-service-sustain').value),
               cooldownMin: Number(byId('wd-cooldown').value),
               sslWarnDays: Number(byId('wd-ssl-days').value),
+              autoHealMaxPerHour: Number(byId('wd-autoheal-max').value),
+            },
+            security: {
+              idleTimeoutMin: Number(byId('sec-idle-timeout').value),
             },
             hermes: { bin: byId('st-hm-bin').value.trim(), home: byId('st-hm-home').value.trim(), logPath: byId('st-hm-log').value.trim() },
             caddy: { bin: byId('st-caddy-bin').value.trim(), caddyfilePath: byId('st-caddy-file').value.trim(), useSudo: byId('st-caddy-sudo').checked },
@@ -2129,11 +3006,14 @@
               onServiceAction: byId('nt-service').checked,
               onConfigSave: byId('nt-config').checked,
               onCaddyReload: byId('nt-caddy').checked,
+              onSecurityAlert: byId('nt-security').checked,
+              onLoginNewIp: byId('nt-new-ip').checked,
+              onBotCommand: byId('nt-bot-cmd').checked,
             },
           },
         });
         byId('settings-status').textContent = 'Saved.';
-        showBanner('Settings, thresholds, and watchdog rules saved.', 'ok');
+        showToast('Settings, thresholds, and watchdog rules saved.', 'ok');
         state.extraConfigsDraft = (res.extraConfigs || []).slice();
         renderExtraConfigsDraft();
         GB().refreshStats();

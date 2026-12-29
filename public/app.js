@@ -112,6 +112,67 @@
     return node;
   }
 
+  function ensureTooltip(container) {
+    let tip = container.querySelector('.spark-tooltip');
+    if (!tip) {
+      tip = document.createElement('div');
+      tip.className = 'spark-tooltip';
+      tip.hidden = true;
+      container.style.position = 'relative';
+      container.appendChild(tip);
+    }
+    return tip;
+  }
+
+  function bindSparkScrub(svg, points, width, height, padTop, axisY, xOf, yOf, formatLabel) {
+    if (!points.length || !svg.parentElement) return;
+    const container = svg.parentElement;
+    const tip = ensureTooltip(container);
+    const crosshair = svgEl('line', { x1: 0, x2: 0, y1: padTop - 2, y2: axisY, class: 'spark-crosshair', visibility: 'hidden' });
+    const marker = svgEl('circle', { cx: 0, cy: 0, r: 3, class: 'spark-active-dot', visibility: 'hidden' });
+    svg.appendChild(crosshair);
+    svg.appendChild(marker);
+
+    const hide = () => {
+      crosshair.setAttribute('visibility', 'hidden');
+      marker.setAttribute('visibility', 'hidden');
+      tip.hidden = true;
+    };
+
+    const showAt = (clientX) => {
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width) return;
+      const relX = Math.max(0, Math.min(width, ((clientX - rect.left) / rect.width) * width));
+      let best = points[0];
+      let bestDist = Infinity;
+      for (const p of points) {
+        const d = Math.abs(xOf(p.t) - relX);
+        if (d < bestDist) {
+          bestDist = d;
+          best = p;
+        }
+      }
+      const px = xOf(best.t);
+      const py = yOf(best);
+      crosshair.setAttribute('x1', px.toFixed(1));
+      crosshair.setAttribute('x2', px.toFixed(1));
+      crosshair.setAttribute('visibility', 'visible');
+      marker.setAttribute('cx', px.toFixed(1));
+      marker.setAttribute('cy', py.toFixed(1));
+      marker.setAttribute('visibility', 'visible');
+      tip.textContent = formatLabel(best);
+      tip.hidden = false;
+      const pctX = (px / width) * 100;
+      tip.style.left = `${Math.max(12, Math.min(88, pctX))}%`;
+    };
+
+    svg.onpointermove = (evt) => showAt(evt.clientX);
+    svg.onpointerdown = (evt) => showAt(evt.clientX);
+    svg.onpointerleave = hide;
+    svg.onpointercancel = hide;
+    svg.onblur = hide;
+  }
+
   function drawSpark(svg, history, limits, nowTs, opts) {
     if (!svg) return;
     while (svg.firstChild) svg.removeChild(svg.firstChild);
@@ -214,6 +275,18 @@
       mark.textContent = txt;
       svg.appendChild(mark);
     }
+
+    bindSparkScrub(
+      svg,
+      points,
+      width,
+      height,
+      padTop,
+      axisY,
+      xOf,
+      (p) => yOf(p.v),
+      (p) => `${fmt(new Date(p.t))} WIB · ${p.v}%`,
+    );
   }
 
   function drawDualSpark(svg, points, nowTs, spanMs) {
@@ -248,6 +321,18 @@
     const txD = filtered.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.t).toFixed(1)},${yOf(p.txBps || 0).toFixed(1)}`).join(' ');
     svg.appendChild(svgEl('path', { d: rxD, class: 'reading-line' }));
     svg.appendChild(svgEl('path', { d: txD, class: 'reading-line-2' }));
+
+    bindSparkScrub(
+      svg,
+      filtered,
+      width,
+      height,
+      padTop,
+      axisY,
+      xOf,
+      (p) => yOf(p.rxBps || 0),
+      (p) => `${shortClock.format(new Date(p.t))} WIB · RX ${fmtRate(p.rxBps || 0)} · TX ${fmtRate(p.txBps || 0)}`,
+    );
   }
 
   function setVerdict(text, state) {
@@ -435,16 +520,28 @@
     }
   }
 
+  function setConnPill(text, state) {
+    const pill = byId('conn-pill');
+    if (!pill) return;
+    pill.textContent = text;
+    pill.dataset.state = state;
+  }
+
+  let lastOkAt = 0;
+
   async function poll() {
     try {
       const res = await fetch('/api/stats', { credentials: 'same-origin', cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       latest = await res.json();
+      lastOkAt = Date.now();
+      setConnPill('LIVE · 5S', 'ok');
       render(latest);
       if (window.CommandCenter && typeof window.CommandCenter.onStats === 'function') {
         window.CommandCenter.onStats(latest);
       }
     } catch {
+      setConnPill(lastOkAt && (Date.now() - lastOkAt < 20000) ? 'STALE' : 'RETRYING', 'high');
       setVerdict('Cannot reach /api/stats. Retrying every 5s.', 'high');
     }
   }

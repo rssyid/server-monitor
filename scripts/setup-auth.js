@@ -7,7 +7,14 @@ const { hashPassword } = require('../lib/auth');
 const { loadEnv, upsertEnvVars } = require('../lib/env');
 
 function parseArgs(argv) {
-  const opts = { username: '', passwordStdin: false, rotateSecret: false, envPath: path.join(__dirname, '..', '.env') };
+  const opts = {
+    username: '',
+    passwordStdin: false,
+    rotateSecret: false,
+    disableTotp: false,
+    envPath: path.join(__dirname, '..', '.env'),
+    dataDir: path.join(__dirname, '..', 'data'),
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--username' && argv[i + 1]) {
@@ -17,8 +24,13 @@ function parseArgs(argv) {
       opts.passwordStdin = true;
     } else if (arg === '--rotate-secret') {
       opts.rotateSecret = true;
+    } else if (arg === '--disable-totp') {
+      opts.disableTotp = true;
     } else if (arg === '--env' && argv[i + 1]) {
       opts.envPath = path.resolve(argv[i + 1]);
+      i += 1;
+    } else if (arg === '--data-dir' && argv[i + 1]) {
+      opts.dataDir = path.resolve(argv[i + 1]);
       i += 1;
     }
   }
@@ -90,6 +102,26 @@ function readStdin() {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
+  if (opts.disableTotp) {
+    const { createStore } = require('../lib/store');
+    const store = createStore(opts.dataDir, {});
+    const cfg = store.readConfig();
+    cfg.security = cfg.security || {};
+    cfg.security.totp = { enabled: false, secretEnc: '', recoveryHashes: [], enabledAt: null, lastUsedStep: null };
+    store.writeConfig(cfg);
+    store.writeAudit({
+      actor: 'cli',
+      ip: 'local-ssh',
+      action: 'security.totp_disable',
+      target: 'totp',
+      status: 'ok',
+      detail: 'Disabled via setup-auth --disable-totp',
+    });
+    console.log(`TOTP 2FA disabled in ${store.configFile}`);
+    console.log('Restart server-monitor to complete emergency recovery.');
+    return;
+  }
+
   const existing = loadEnv(opts.envPath, {});
 
   let username = opts.username;
@@ -110,7 +142,7 @@ async function main() {
   if (opts.passwordStdin) {
     password = await readStdin();
   } else {
-    password = await promptPassword('Admin password (min 8 chars): ');
+    password = await promptPassword('Admin password (min 8 chars, 12+ recommended): ');
     const confirm = await promptPassword('Confirm password: ');
     if (password !== confirm) {
       throw new Error('Passwords do not match.');
@@ -119,6 +151,9 @@ async function main() {
 
   if (password.length < 8) {
     throw new Error('Password must be at least 8 characters long.');
+  }
+  if (password.length < 10) {
+    console.warn('Warning: password is shorter than 10 characters. Consider using 12+ characters.');
   }
 
   const updates = {
