@@ -522,6 +522,13 @@
     </div>
   </div>
 
+  <div class="sub-tabs" id="hm-sub-tabs" role="tablist" aria-label="Hermes views">
+    <button type="button" class="sub-tab" role="tab" data-hm-sub="gateway" aria-selected="true">Gateway &amp; Logs</button>
+    <button type="button" class="sub-tab" role="tab" data-hm-sub="recipients" aria-selected="false">WA Recipients</button>
+    <button type="button" class="sub-tab" role="tab" data-hm-sub="schedules" aria-selected="false">WA Schedules &amp; Sources</button>
+  </div>
+
+  <div id="hm-sub-gateway">
   <div class="hermes-layout">
     <section class="pass" aria-labelledby="hm-pass-heading">
       <div class="pass-head">
@@ -587,6 +594,302 @@
         <button type="button" class="btn btn-shell btn-sm" id="hm-log-filter-clear">Clear</button>
       </div>
       <pre class="log-view log-view-tall" id="hm-log-output" tabindex="0">Loading logs…</pre>
+    </section>
+  </div>
+  </div>
+
+  <!-- Sub-tab: WA Recipients -->
+  <div id="hm-sub-recipients" class="wa-stack" hidden>
+    <section class="panel" aria-labelledby="wa-rcpt-heading">
+      <div class="panel-head">
+        <h3 id="wa-rcpt-heading">WhatsApp Recipients</h3>
+        <div class="panel-head-controls">
+          <button type="button" class="btn btn-sm" id="wa-rcpt-refresh">Refresh</button>
+          <button type="button" class="btn btn-primary btn-sm" id="wa-rcpt-add-btn">Add recipient</button>
+        </div>
+      </div>
+      <div class="panel-note" id="wa-routes-meta">Shared routing file: <code>~/.hermes/wa-routes.json</code> (read-only badge check against <code>WHATSAPP_ALLOWED_USERS</code>).</div>
+
+      <div class="wa-form-box" id="wa-rcpt-form-wrap" hidden>
+        <div class="wa-form-head">
+          <strong id="wa-rcpt-form-title">Add recipient</strong>
+          <button type="button" class="btn btn-sm" id="wa-rcpt-form-cancel">Cancel</button>
+        </div>
+        <form id="wa-rcpt-form" class="wa-form-grid">
+          <label class="field">
+            <span>Name</span>
+            <input type="text" id="wa-rcpt-name" maxlength="80" placeholder="Rasyid" required>
+          </label>
+          <label class="field">
+            <span>WhatsApp number</span>
+            <input type="tel" id="wa-rcpt-phone" placeholder="081234567890 or 6281234567890" required>
+          </label>
+          <label class="field">
+            <span>Notes (optional)</span>
+            <input type="text" id="wa-rcpt-notes" maxlength="200" placeholder="Ops / Verifier">
+          </label>
+          <label class="check-inline wa-check-align">
+            <input type="checkbox" id="wa-rcpt-enabled" checked>
+            <span>Enabled</span>
+          </label>
+          <div class="wa-subs-field">
+            <span class="field-label-mono">Subscriptions &amp; filters (blank filter = all)</span>
+            <div id="wa-rcpt-subs-list" class="wa-subs-list"></div>
+          </div>
+          <div class="form-error" id="wa-rcpt-error" hidden></div>
+          <div class="form-actions wa-span-full">
+            <div class="form-actions-left"></div>
+            <div class="form-actions-right">
+              <button type="submit" class="btn btn-primary" id="wa-rcpt-save-btn">Save recipient</button>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table wa-table">
+          <thead>
+            <tr>
+              <th>Recipient</th>
+              <th>WhatsApp</th>
+              <th>Subscriptions</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="wa-rcpt-tbody">
+            <tr><td colspan="5" class="muted">Loading recipients…</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="wa-test-box" id="wa-test-live-picker" hidden>
+        <div class="wa-form-head">
+          <strong id="wa-test-live-title">Test real send</strong>
+          <button type="button" class="btn btn-sm" id="wa-test-live-cancel">Close</button>
+        </div>
+        <div class="wa-inline-controls">
+          <select id="wa-test-live-app" aria-label="Select app"></select>
+          <select id="wa-test-live-topic" aria-label="Select topic"></select>
+          <button type="button" class="btn btn-primary btn-sm" id="wa-test-live-go">Send test sample</button>
+        </div>
+        <p class="panel-note-inline">Sends only to this recipient with <code>NO_STATE=1</code> (does not modify SQLite tracking).</p>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="wa-rkhp-heading">
+      <div class="panel-head">
+        <div class="panel-title-group">
+          <h3 id="wa-rkhp-heading">RKH Personal Auto-Recipients (Google Sheet)</h3>
+          <span class="badge" id="wa-rkhp-badge" data-state="idle">OFF</span>
+        </div>
+        <div class="panel-head-controls">
+          <button type="button" class="btn btn-sm" id="wa-rkhp-preview-btn">Preview Dry-Run</button>
+        </div>
+      </div>
+      <div class="panel-note">Controls personal reminders sent directly to Assistant / PIC numbers read from the Google Sheet <code>Akses</code> tab.</div>
+      <form id="wa-rkhp-form" class="wa-form-grid wa-panel-pad">
+        <label class="field">
+          <span>Delivery mode</span>
+          <select id="wa-rkhp-mode">
+            <option value="off">Off (disabled)</option>
+            <option value="override">Override (safe test to 1 number)</option>
+            <option value="live">Live (direct to each Assistant)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Override number</span>
+          <input type="tel" id="wa-rkhp-override" placeholder="0812... (required for Override)">
+        </label>
+        <label class="field">
+          <span>Area filter (comma-separated, blank = all)</span>
+          <input type="text" id="wa-rkhp-areas" placeholder="THIP, SNT">
+        </label>
+        <label class="field">
+          <span>Exclude / mute (names or numbers, comma-separated)</span>
+          <input type="text" id="wa-rkhp-exclude" placeholder="Budi Santoso, 0812...">
+        </label>
+        <div class="wa-chip-row wa-span-full" id="wa-rkhp-area-chips" hidden></div>
+        <div class="form-error wa-span-full" id="wa-rkhp-error" hidden></div>
+        <div class="form-actions wa-span-full">
+          <div class="form-actions-left"></div>
+          <div class="form-actions-right">
+            <button type="submit" class="btn btn-primary" id="wa-rkhp-save-btn">Save RKH Personal settings</button>
+          </div>
+        </div>
+      </form>
+      <pre class="log-view log-view-sm" id="wa-rkhp-preview-out" hidden></pre>
+    </section>
+  </div>
+
+  <!-- Sub-tab: WA Schedules & Sources -->
+  <div id="hm-sub-schedules" class="wa-stack" hidden>
+    <div class="wa-status-strip" id="wa-tz-strip">
+      <span id="wa-tz-text">Server timezone: checking…</span>
+      <span class="badge" id="wa-tz-badge" data-state="idle">TZ</span>
+    </div>
+
+    <div class="pass-alert" id="wa-legacy-banner" data-state="watch" role="alert" hidden>
+      <div class="wa-legacy-row">
+        <div>
+          <strong>Legacy manual WhatsApp cron detected</strong>
+          <p class="alert-detail" id="wa-legacy-detail"></p>
+        </div>
+        <button type="button" class="btn btn-sm" id="wa-legacy-pause-btn">Pause legacy cron</button>
+      </div>
+    </div>
+
+    <section class="panel" aria-labelledby="wa-sched-heading">
+      <div class="panel-head">
+        <h3 id="wa-sched-heading">Delivery Schedules</h3>
+        <div class="panel-head-controls">
+          <button type="button" class="btn btn-sm" id="wa-sched-refresh">Refresh</button>
+          <button type="button" class="btn btn-primary btn-sm" id="wa-sched-add-btn">Add schedule</button>
+        </div>
+      </div>
+      <div class="panel-note">Synced atomically to OS crontab via static safe dispatcher <code>scripts/run-wa-schedule.js</code> (no shell interpolation).</div>
+
+      <div class="wa-form-box" id="wa-sched-form-wrap" hidden>
+        <div class="wa-form-head">
+          <strong id="wa-sched-form-title">Add schedule</strong>
+          <button type="button" class="btn btn-sm" id="wa-sched-form-cancel">Cancel</button>
+        </div>
+        <form id="wa-sched-form" class="wa-form-grid">
+          <label class="field">
+            <span>Label</span>
+            <input type="text" id="wa-sched-label" maxlength="80" placeholder="RKH Afternoon Reminder" required>
+          </label>
+          <label class="field">
+            <span>App</span>
+            <select id="wa-sched-app" required></select>
+          </label>
+          <label class="field">
+            <span>Message topic</span>
+            <select id="wa-sched-topic" required></select>
+          </label>
+          <label class="field">
+            <span>Times (HH:MM, comma-separated)</span>
+            <input type="text" id="wa-sched-times" placeholder="15:00, 16:30" required>
+          </label>
+          <label class="field">
+            <span>Days preset</span>
+            <select id="wa-sched-days-preset">
+              <option value="1-6">Mon-Sat</option>
+              <option value="*">Every day</option>
+              <option value="1-5">Mon-Fri</option>
+              <option value="custom">Custom days…</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Slot prefix (optional)</span>
+            <input type="text" id="wa-sched-slot" maxlength="24" placeholder="pagi / sore">
+          </label>
+          <div class="wa-days-row wa-span-full" id="wa-sched-days-custom" hidden>
+            <label class="check-inline"><input type="checkbox" value="1"><span>Mon</span></label>
+            <label class="check-inline"><input type="checkbox" value="2"><span>Tue</span></label>
+            <label class="check-inline"><input type="checkbox" value="3"><span>Wed</span></label>
+            <label class="check-inline"><input type="checkbox" value="4"><span>Thu</span></label>
+            <label class="check-inline"><input type="checkbox" value="5"><span>Fri</span></label>
+            <label class="check-inline"><input type="checkbox" value="6"><span>Sat</span></label>
+            <label class="check-inline"><input type="checkbox" value="0"><span>Sun</span></label>
+          </div>
+          <label class="check-inline wa-span-full">
+            <input type="checkbox" id="wa-sched-enabled" checked>
+            <span>Enabled</span>
+          </label>
+          <div class="form-error wa-span-full" id="wa-sched-error" hidden></div>
+          <div class="form-actions wa-span-full">
+            <div class="form-actions-left"></div>
+            <div class="form-actions-right">
+              <button type="submit" class="btn btn-primary" id="wa-sched-save-btn">Save schedule</button>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table wa-table">
+          <thead>
+            <tr>
+              <th>Schedule</th>
+              <th>App / Topic</th>
+              <th>Days &amp; Times</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="wa-sched-tbody">
+            <tr><td colspan="5" class="muted">No schedules configured.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <pre class="log-view log-view-sm" id="wa-sched-run-out" hidden></pre>
+    </section>
+
+    <section class="panel" aria-labelledby="wa-apps-heading">
+      <div class="panel-head">
+        <h3 id="wa-apps-heading">Notification Sources</h3>
+        <div class="panel-head-controls">
+          <button type="button" class="btn btn-primary btn-sm" id="wa-app-add-btn">Add custom app</button>
+        </div>
+      </div>
+      <div class="panel-note">Built-in paths point to <code>vps-tmat-netra</code>. Custom app scripts are sandboxed inside their configured <code>workdir</code>.</div>
+
+      <div class="wa-form-box" id="wa-app-form-wrap" hidden>
+        <div class="wa-form-head">
+          <strong id="wa-app-form-title">Add custom app</strong>
+          <button type="button" class="btn btn-sm" id="wa-app-form-cancel">Cancel</button>
+        </div>
+        <form id="wa-app-form" class="wa-form-grid">
+          <label class="field">
+            <span>App ID</span>
+            <input type="text" id="wa-app-id" maxlength="32" placeholder="my-app" required>
+          </label>
+          <label class="field">
+            <span>Display name</span>
+            <input type="text" id="wa-app-name" maxlength="60" placeholder="My Alert App" required>
+          </label>
+          <label class="field wa-span-full">
+            <span>Workdir (absolute directory)</span>
+            <input type="text" id="wa-app-workdir" placeholder="/home/ubuntu/my-app" required>
+          </label>
+          <label class="field">
+            <span>Command (safe interpreter or script inside workdir)</span>
+            <input type="text" id="wa-app-cmd" placeholder="bash or python3" required>
+          </label>
+          <label class="field">
+            <span>Args (space-separated)</span>
+            <input type="text" id="wa-app-args" placeholder="kirim.sh">
+          </label>
+          <label class="field wa-span-full">
+            <span>Topics (one per line: <code>topic_id:Label:filterType</code>)</span>
+            <textarea id="wa-app-topics" rows="3" placeholder="daily:Daily Summary:"></textarea>
+          </label>
+          <div class="form-error wa-span-full" id="wa-app-error" hidden></div>
+          <div class="form-actions wa-span-full">
+            <div class="form-actions-left"></div>
+            <div class="form-actions-right">
+              <button type="submit" class="btn btn-primary" id="wa-app-save-btn">Save app source</button>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table wa-table">
+          <thead>
+            <tr>
+              <th>App</th>
+              <th>Type</th>
+              <th>Workdir / Command</th>
+              <th>Topics</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="wa-apps-tbody">
+            <tr><td colspan="5" class="muted">Loading sources…</td></tr>
+          </tbody>
+        </table>
+      </div>
     </section>
   </div>
 </section>

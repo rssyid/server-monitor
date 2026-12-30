@@ -47,6 +47,7 @@ const { createBot } = require('./lib/bot');
 const wizard = require('./lib/wizard');
 const { streamFileTail } = require('./lib/logs');
 const ops = require('./lib/ops');
+const { createWaRoutesManager } = require('./lib/wa-routes');
 
 const APP_ID_RE = /^[a-z0-9][a-z0-9._-]{0,48}$/;
 const BRANCH_RE = /^[a-zA-Z0-9._/-]{1,80}$/;
@@ -176,7 +177,20 @@ function createApp(options = {}) {
   const pm2Svc = options.pm2 || pm2;
   const hermesSvc = options.hermes || hermes;
   const caddySvc = options.caddy || caddy;
-  const notify = options.notify || createNotifier({ store, envRef, fetchImpl: options.fetchImpl });
+  const readCronFn = options.readCrontab || ops.readCrontab;
+  const writeCronFn = options.writeCrontab || ops.writeCrontab;
+  const waRoutes = options.waRoutes || createWaRoutesManager({
+    store,
+    hermes: hermesSvc,
+    readCrontab: readCronFn,
+    writeCrontab: writeCronFn,
+    explicitRoutesPath: options.waRoutesPath || envRef.WA_ROUTES_FILE || '',
+    hermesBinOverride: options.hermesBin || '',
+    envRef,
+    cooldownMs: options.waTestCooldownMs ?? 5000,
+  });
+  const notify = options.notify || createNotifier({ store, envRef, fetchImpl: options.fetchImpl, waRoutes });
+  if (typeof notify.setWaRoutes === 'function') notify.setWaRoutes(waRoutes);
   const prober = options.prober || caddySvc.createSiteProber({ fetchImpl: options.fetchImpl });
   const baseDeployDir = options.baseDeployDir || envRef.APPS_BASE_DIR || os.homedir();
 
@@ -206,6 +220,7 @@ function createApp(options = {}) {
     caddy: caddySvc,
     prober,
     notify,
+    waRoutes,
     envRef,
     warmupMs: options.watchdogWarmupMs ?? 15000,
   });
@@ -231,6 +246,7 @@ function createApp(options = {}) {
   const githubWhLimiter = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 30, maxKeys: 2000 });
   const telegramWhLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 120, maxKeys: 2000 });
   const adminMutateLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 60, maxKeys: 2000 });
+  const waTestLimiter = createRateLimiter({ windowMs: 60 * 1000, max: options.waTestRateLimitMax ?? 10, maxKeys: 2000 });
   const githubReplayGuard = createReplayGuard({ ttlMs: 15 * 60 * 1000, maxEntries: 2000 });
 
   function getTotpState() {
@@ -850,6 +866,262 @@ function createApp(options = {}) {
     });
   });
 
+  // WhatsApp notification routing, schedules & per-recipient tests (mounted before /hermes/:action)
+  admin.get('/hermes/wa', async (_req, res) => {
+    try {
+      res.json(await waRoutes.getState());
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  admin.post('/hermes/wa/recipients', (req, res) => {
+    const out = waRoutes.addRecipient(req.body || {});
+    if (out.error) return res.status(400).json({ error: out.error });
+    const r = out.recipient;
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'hermes.wa_recipient_add',
+      target: r.phone,
+      status: 'ok',
+      detail: `${r.name} (${r.subscriptions.length} subs)`,
+    });
+    notify.notifySecurity('WhatsApp recipient added', [
+      `Actor: ${req.session.username}`,
+      `Recipient: ${r.name} (${r.phone})`,
+      `Subscriptions: ${r.subscriptions.length}`,
+    ]);
+    return res.status(201).json(out);
+  });
+
+  admin.put('/hermes/wa/recipients/:id', (req, res) => {
+    const out = waRoutes.updateRecipient(req.params.id, req.body || {});
+    if (out.notFound) return res.status(404).json({ error: out.error });
+    if (out.error) return res.status(400).json({ error: out.error });
+    const r = out.recipient;
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'hermes.wa_recipient_update',
+      target: r.phone,
+      status: 'ok',
+      detail: `${r.name} enabled=${r.enabled} (${r.subscriptions.length} subs)`,
+    });
+    notify.notifySecurity('WhatsApp recipient updated', [
+      `Actor: ${req.session.username}`,
+      `Recipient: ${r.name} (${r.phone})`,
+      `Enabled: ${r.enabled}`,
+    ]);
+    return res.json(out);
+  });
+
+  admin.delete('/hermes/wa/recipients/:id', (req, res) => {
+    const out = waRoutes.deleteRecipient(req.params.id);
+    if (out.notFound) return res.status(404).json({ error: out.error });
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'hermes.wa_recipient_delete',
+      target: out.removed.phone,
+      status: 'ok',
+      detail: out.removed.name,
+    });
+    notify.notifySecurity('WhatsApp recipient removed', [
+      `Actor: ${req.session.username}`,
+      `Recipient: ${out.removed.name} (${out.removed.phone})`,
+    ]);
+    return res.json(out);
+  });
+
+  admin.post('/hermes/wa/recipients/:id/test', waTestLimiter.middleware((req) => auth.getClientIp(req)), async (req, res) => {
+    const mode = req.body?.mode === 'live' ? 'live' : 'ping';
+    const appId = String(req.body?.appId || '').trim().toLowerCase();
+    const topicId = String(req.body?.topicId || '').trim().toLowerCase();
+    const out = await waRoutes.testRecipient(req.params.id, { mode, appId, topicId });
+    if (out.notFound) return res.status(404).json({ error: out.error });
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: `hermes.wa_test_${mode}`,
+      target: out.phone || req.params.id,
+      status: out.ok ? 'ok' : 'failed',
+      detail: appId ? `${appId}/${topicId}` : 'ping',
+    });
+    const statusCode = out.status || (out.ok ? 200 : 500);
+    return res.status(statusCode).json(out);
+  });
+
+  admin.put('/hermes/wa/rkh-personal', (req, res) => {
+    const out = waRoutes.updateRkhPersonal(req.body || {});
+    if (out.error) return res.status(400).json({ error: out.error });
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'hermes.wa_rkh_personal_update',
+      target: out.rkhPersonal.mode,
+      status: out.rkhPersonal.mode === 'live' ? 'watch' : 'ok',
+      detail: `prev=${out.prevMode} override=${out.rkhPersonal.overridePhone || '-'} areas=${out.rkhPersonal.areas.join(',') || 'ALL'}`,
+    });
+    if (out.rkhPersonal.mode === 'live' || out.prevMode === 'live') {
+      notify.notifySecurity('RKH Personal WA mode changed', [
+        `Actor: ${req.session.username}`,
+        `Transition: ${out.prevMode} -> ${out.rkhPersonal.mode}`,
+        `Areas: ${out.rkhPersonal.areas.join(', ') || 'ALL'}`,
+      ]);
+    }
+    return res.json(out);
+  });
+
+  admin.post('/hermes/wa/rkh-personal/preview', waTestLimiter.middleware((req) => auth.getClientIp(req)), async (_req, res) => {
+    const out = await waRoutes.previewRkhPersonalDryRun();
+    return res.status(out.ok ? 200 : 500).json(out);
+  });
+
+  admin.post('/hermes/wa/apps', (req, res) => {
+    const out = waRoutes.addApp(req.body || {});
+    if (out.error) return res.status(400).json({ error: out.error });
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'hermes.wa_app_add',
+      target: out.app.id,
+      status: 'ok',
+      detail: `${out.app.name} (${out.app.command} inside ${out.app.workdir})`,
+    });
+    notify.notifySecurity('Custom WhatsApp app source added', [
+      `Actor: ${req.session.username}`,
+      `App: ${out.app.id} (${out.app.name})`,
+      `Workdir: ${out.app.workdir}`,
+    ]);
+    return res.status(201).json(out);
+  });
+
+  admin.put('/hermes/wa/apps/:id', (req, res) => {
+    const out = waRoutes.updateApp(req.params.id, req.body || {});
+    if (out.notFound) return res.status(404).json({ error: out.error });
+    if (out.error) return res.status(400).json({ error: out.error });
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'hermes.wa_app_update',
+      target: out.app.id,
+      status: 'ok',
+      detail: `${out.app.name} workdir=${out.app.workdir || '-'}`,
+    });
+    if (!out.app.builtin) {
+      notify.notifySecurity('Custom WhatsApp app source updated', [
+        `Actor: ${req.session.username}`,
+        `App: ${out.app.id} (${out.app.name})`,
+        `Workdir: ${out.app.workdir}`,
+      ]);
+    }
+    return res.json(out);
+  });
+
+  admin.delete('/hermes/wa/apps/:id', async (req, res) => {
+    const out = await waRoutes.deleteApp(req.params.id);
+    if (out.notFound) return res.status(404).json({ error: out.error });
+    if (out.error) return res.status(400).json({ error: out.error });
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'hermes.wa_app_delete',
+      target: req.params.id,
+      status: out.sync?.ok === false ? 'watch' : 'ok',
+      detail: out.removed.name,
+    });
+    notify.notifySecurity('Custom WhatsApp app source deleted', [
+      `Actor: ${req.session.username}`,
+      `App: ${req.params.id}`,
+    ]);
+    return res.json(out);
+  });
+
+  admin.post('/hermes/wa/schedules', async (req, res) => {
+    const out = await waRoutes.addSchedule(req.body || {});
+    if (out.error) return res.status(400).json({ error: out.error });
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'hermes.wa_schedule_add',
+      target: out.schedule.id,
+      status: out.sync?.ok === false ? 'watch' : 'ok',
+      detail: `${out.schedule.label} (${out.schedule.days} @ ${out.schedule.times.join(',')})`,
+    });
+    return res.status(201).json(out);
+  });
+
+  admin.put('/hermes/wa/schedules/:id', async (req, res) => {
+    const out = await waRoutes.updateSchedule(req.params.id, req.body || {});
+    if (out.notFound) return res.status(404).json({ error: out.error });
+    if (out.error) return res.status(400).json({ error: out.error });
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'hermes.wa_schedule_update',
+      target: out.schedule.id,
+      status: out.sync?.ok === false ? 'watch' : 'ok',
+      detail: `${out.schedule.label} (${out.schedule.days} @ ${out.schedule.times.join(',')})`,
+    });
+    return res.json(out);
+  });
+
+  admin.post('/hermes/wa/schedules/:id/toggle', async (req, res) => {
+    const out = await waRoutes.toggleSchedule(req.params.id);
+    if (out.notFound) return res.status(404).json({ error: out.error });
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: out.schedule.enabled ? 'hermes.wa_schedule_resume' : 'hermes.wa_schedule_pause',
+      target: out.schedule.id,
+      status: out.sync?.ok === false ? 'watch' : 'ok',
+      detail: out.schedule.label,
+    });
+    return res.json(out);
+  });
+
+  admin.delete('/hermes/wa/schedules/:id', async (req, res) => {
+    const out = await waRoutes.deleteSchedule(req.params.id);
+    if (out.notFound) return res.status(404).json({ error: out.error });
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'hermes.wa_schedule_delete',
+      target: req.params.id,
+      status: out.sync?.ok === false ? 'watch' : 'ok',
+      detail: out.removed.label,
+    });
+    return res.json(out);
+  });
+
+  admin.post('/hermes/wa/schedules/:id/run', waTestLimiter.middleware((req) => auth.getClientIp(req)), async (req, res) => {
+    const out = await waRoutes.runScheduleNow(req.params.id);
+    if (out.notFound) return res.status(404).json({ error: out.error });
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'hermes.wa_schedule_run',
+      target: req.params.id,
+      status: out.ok ? 'ok' : 'failed',
+      detail: out.ok ? 'manual run ok' : (out.error || 'failed').slice(0, 160),
+    });
+    return res.status(out.status || (out.ok ? 200 : 500)).json(out);
+  });
+
+  admin.post('/hermes/wa/legacy-crons/pause', async (req, res) => {
+    const out = await waRoutes.pauseLegacyCrons();
+    store.writeAudit({
+      actor: req.session.username,
+      ip: auth.getClientIp(req),
+      action: 'hermes.wa_legacy_crons_pause',
+      target: 'crontab',
+      status: out.ok ? 'ok' : 'failed',
+      detail: out.ok ? `paused=${out.paused}` : (out.error || 'failed'),
+    });
+    return res.status(out.ok ? 200 : 500).json(out);
+  });
+
   admin.post('/hermes/:action', async (req, res) => {
     const { action } = req.params;
     if (!['start', 'stop', 'restart'].includes(action)) {
@@ -1105,9 +1377,6 @@ function createApp(options = {}) {
   });
 
   // ── Ops Tab (Cron Jobs, Storage Cleanup, Command Presets) ────────────────
-  const readCronFn = options.readCrontab || ops.readCrontab;
-  const writeCronFn = options.writeCrontab || ops.writeCrontab;
-
   admin.get('/ops/cron', async (req, res) => {
     const cron = await readCronFn();
     res.json(cron);
