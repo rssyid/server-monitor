@@ -117,7 +117,9 @@ test('dispatchMonitorAlert sends to subscribers and skips service:hermes', async
   const mockBin = makeMockHermes(dir, logFile);
   const routesPath = path.join(hermesHome, 'wa-routes.json');
 
+  const audits = [];
   const mgr = createWaRoutesManager({
+    store: { readConfig: () => ({}), writeAudit: (e) => audits.push(e) },
     explicitRoutesPath: routesPath,
     hermesBinOverride: mockBin,
     envRef: { HERMES_HOME: hermesHome },
@@ -139,6 +141,12 @@ test('dispatchMonitorAlert sends to subscribers and skips service:hermes', async
   const logged = fs.readFileSync(logFile, 'utf8');
   assert.ok(logged.includes('whatsapp:6281234567890'));
   assert.ok(logged.includes('CPU High'));
+  assert.equal(audits.length, 1);
+  assert.equal(audits[0].actor, 'watchdog');
+  assert.equal(audits[0].action, 'wa.send');
+  assert.equal(audits[0].status, 'ok');
+  assert.equal(audits[0].target, '6281234567890');
+  assert.ok(audits[0].detail.includes('watchdog'));
 });
 
 test('Express API protects /api/admin/hermes/wa/* with auth/CSRF, writes audit & security alerts, and keeps /api/stats public clean', async () => {
