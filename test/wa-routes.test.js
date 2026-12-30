@@ -384,3 +384,41 @@ test('scripts/run-wa-schedule.js runs sandboxed custom app with expected env', (
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('frontend regression guards: apiFetch plain-object bodies, tel styling, Gate Board markup, strict CSP', () => {
+  const root = path.resolve(__dirname, '..');
+  const consoleJs = fs.readFileSync(path.join(root, 'public', 'console.js'), 'utf8');
+  const styleCss = fs.readFileSync(path.join(root, 'public', 'style.css'), 'utf8');
+  const indexHtml = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
+
+  // No apiFetch call may pre-stringify its body (apiFetch sets Content-Type: application/json only for non-strings)
+  assert.equal(/body:\s*JSON\.stringify\(/.test(consoleJs), false, 'Found body: JSON.stringify( in public/console.js');
+
+  // No leftover unstyled table IDs
+  assert.equal(consoleJs.includes('wa-rcpt-tbody'), false);
+  assert.equal(consoleJs.includes('wa-sched-tbody'), false);
+  assert.equal(consoleJs.includes('wa-apps-tbody'), false);
+  assert.equal(indexHtml.includes('data-table'), false);
+
+  // Authentic Gate Board board IDs exist
+  assert.ok(indexHtml.includes('id="wa-rcpt-list"'));
+  assert.ok(indexHtml.includes('id="wa-sched-list"'));
+  assert.ok(indexHtml.includes('id="wa-apps-list"'));
+
+  // Zero inline event handlers inside #view-hermes
+  const hermesStart = indexHtml.indexOf('id="view-hermes"');
+  const hermesEnd = indexHtml.indexOf('id="view-configs"');
+  assert.ok(hermesStart > 0 && hermesEnd > hermesStart);
+  const hermesMarkup = indexHtml.slice(hermesStart, hermesEnd);
+  assert.equal(/\son[a-z]+\s*=/i.test(hermesMarkup), false, 'Found inline event handler inside #view-hermes');
+
+  // style.css covers input[type="tel"] in both base and mobile rules, plus Gate Board WA classes
+  const telMatches = styleCss.match(/input\[type="tel"\]/g) || [];
+  assert.ok(telMatches.length >= 2, 'Expected input[type="tel"] in both desktop and mobile CSS rules');
+  assert.ok(styleCss.includes('.panel-title-group'));
+  assert.ok(styleCss.includes('.op-row-wa-rcpt'));
+  assert.ok(styleCss.includes('.op-row-wa-sched'));
+  assert.ok(styleCss.includes('.op-row-wa-apps'));
+  assert.ok(styleCss.includes('.wa-subs-board'));
+});
+

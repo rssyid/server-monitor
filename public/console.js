@@ -1225,15 +1225,64 @@
     return [...new Set(String(raw || '').split(',').map((s) => s.trim()).filter(Boolean))];
   }
 
-  function appendChipToken(inputEl, token) {
+  function syncChipStates(inputEl, chipWrap) {
+    if (!inputEl || !chipWrap) return;
+    const active = new Set(splitCsv(inputEl.value).map((s) => s.toLowerCase()));
+    chipWrap.querySelectorAll('button.wa-chip[data-token]').forEach((btn) => {
+      btn.setAttribute('aria-pressed', active.has(btn.dataset.token.toLowerCase()) ? 'true' : 'false');
+    });
+  }
+
+  function toggleChipToken(inputEl, token, chipWrap) {
     const existing = splitCsv(inputEl.value);
-    if (!existing.some((x) => x.toLowerCase() === token.toLowerCase())) {
+    const idx = existing.findIndex((x) => x.toLowerCase() === token.toLowerCase());
+    let added = false;
+    if (idx >= 0) {
+      existing.splice(idx, 1);
+    } else {
       existing.push(token);
-      inputEl.value = existing.join(', ');
+      added = true;
+    }
+    inputEl.value = existing.join(', ');
+    syncChipStates(inputEl, chipWrap);
+    return added;
+  }
+
+  function syncRkhPersonalModeUi() {
+    const modeEl = byId('wa-rkhp-mode');
+    const overrideEl = byId('wa-rkhp-override');
+    const hintEl = byId('wa-rkhp-override-hint');
+    if (!modeEl || !overrideEl) return;
+    const isOverride = modeEl.value === 'override';
+    overrideEl.required = isOverride;
+    if (hintEl) {
+      hintEl.textContent = isOverride
+        ? 'Required in Override mode — all personal reminders go only to this number.'
+        : 'Only used when Delivery mode is set to Override.';
+    }
+  }
+
+  function updateWaSubTabCounts(routes) {
+    const rcptCount = (routes?.recipients || []).length;
+    const schedCount = (routes?.schedules || []).length;
+    const rcptBadge = byId('wa-rcpt-count');
+    const schedBadge = byId('wa-sched-count');
+    if (rcptBadge) {
+      rcptBadge.textContent = String(rcptCount);
+      rcptBadge.hidden = rcptCount === 0;
+    }
+    if (schedBadge) {
+      schedBadge.textContent = String(schedCount);
+      schedBadge.hidden = schedCount === 0;
     }
   }
 
   async function loadHermesWa() {
+    if (!state.waData) {
+      renderSkeletonRows(byId('wa-rcpt-list'), 2);
+      renderSkeletonRows(byId('wa-sched-list'), 2);
+      renderSkeletonRows(byId('wa-apps-list'), 2);
+    }
     try {
       const data = await apiFetch('/api/admin/hermes/wa');
       state.waData = data;
@@ -1250,6 +1299,8 @@
     const allowed = new Set(data.allowedPhones || []);
     const suggestions = data.suggestions || { pt: [], area: [] };
     const apps = routes.apps || [];
+
+    updateWaSubTabCounts(routes);
 
     const meta = byId('wa-routes-meta');
     if (meta) {
@@ -1271,47 +1322,49 @@
       byId('wa-legacy-detail').textContent = legacy.map((l) => `${l.schedule} ${l.command}`).join(' | ');
     }
 
-    // Recipients table
-    const tbody = byId('wa-rcpt-tbody');
-    tbody.replaceChildren();
+    // Recipients board
+    const rcptList = byId('wa-rcpt-list');
+    rcptList.replaceChildren();
     const recipients = routes.recipients || [];
     if (!recipients.length) {
-      tbody.append(el('tr', {}, el('td', { colspan: '5', class: 'muted', text: 'No recipients configured yet. Click "Add recipient" to start.' })));
+      rcptList.append(el('p', {
+        class: 'empty-msg',
+        text: 'No WhatsApp recipients configured yet. Click "Add recipient" to add your first number and choose which alerts it receives.',
+      }));
     } else {
       for (const r of recipients) {
         const inEnv = allowed.has(r.phone);
         const subWrap = el('div', { class: 'wa-chip-row' });
         if (!r.subscriptions || !r.subscriptions.length) {
-          subWrap.append(el('span', { class: 'muted', text: 'No subscriptions' }));
+          subWrap.append(el('span', { class: 'meta-text', text: 'No subscriptions' }));
         } else {
           for (const s of r.subscriptions) {
             const label = `${s.appId}/${s.topicId}${s.filters?.length ? ` [${s.filters.join(', ')}]` : ''}`;
             subWrap.append(el('span', { class: 'wa-chip', text: label }));
           }
         }
-        const actions = el('div', { class: 'wa-row-actions' }, [
+        const actions = el('div', { class: 'op-actions' }, [
           el('button', { type: 'button', class: 'btn btn-sm', text: 'Test Ping', onclick: (e) => runRecipientPing(r.id, e.currentTarget) }),
           el('button', { type: 'button', class: 'btn btn-sm', text: 'Test Send', onclick: () => openRecipientLiveTest(r) }),
           el('button', { type: 'button', class: 'btn btn-sm', text: 'Edit', onclick: () => openRecipientForm(r) }),
           el('button', { type: 'button', class: 'btn btn-sm btn-danger', text: 'Delete', onclick: () => deleteRecipientItem(r) }),
         ]);
         const resInfo = state.waTestResults[r.id];
-        const actionCell = el('td', {}, [
-          actions,
-          resInfo ? el('div', { class: 'wa-test-result', 'data-state': resInfo.ok ? 'ok' : 'high', text: resInfo.text }) : null,
-        ]);
-        tbody.append(el('tr', {}, [
-          el('td', {}, [
-            el('div', { text: r.name }),
-            r.notes ? el('div', { class: 'muted mono-sm', text: r.notes }) : null,
+        rcptList.append(el('div', { class: 'op-row op-row-wa-rcpt', 'data-state': r.enabled ? undefined : 'idle' }, [
+          el('div', {}, [
+            el('div', { class: 'op-primary', text: r.name }),
+            r.notes ? el('div', { class: 'op-secondary', text: r.notes }) : null,
           ]),
-          el('td', {}, [
-            el('div', { class: 'mono-sm', text: r.phone }),
+          el('div', { class: 'wa-phone-cell' }, [
+            el('span', { class: 'mono-sm', text: r.phone }),
             makeBadge(inEnv ? 'IN .ENV' : 'NOT IN .ENV', inEnv ? 'ok' : 'watch'),
           ]),
-          el('td', {}, subWrap),
-          el('td', {}, makeBadge(r.enabled ? 'ACTIVE' : 'OFF', r.enabled ? 'ok' : 'idle')),
-          actionCell,
+          subWrap,
+          el('div', {}, makeBadge(r.enabled ? 'ACTIVE' : 'OFF', r.enabled ? 'ok' : 'idle')),
+          el('div', { class: 'wa-action-col' }, [
+            actions,
+            resInfo ? el('div', { class: 'wa-test-result', 'data-state': resInfo.ok ? 'ok' : 'high', role: resInfo.ok ? 'status' : 'alert', text: resInfo.text }) : null,
+          ]),
         ]));
       }
     }
@@ -1323,68 +1376,90 @@
     rpBadge.dataset.state = rp.mode === 'live' ? 'ok' : rp.mode === 'override' ? 'watch' : 'idle';
     byId('wa-rkhp-mode').value = rp.mode;
     byId('wa-rkhp-override').value = rp.overridePhone || '';
-    byId('wa-rkhp-areas').value = (rp.areas || []).join(', ');
+    const areasInput = byId('wa-rkhp-areas');
+    areasInput.value = (rp.areas || []).join(', ');
     byId('wa-rkhp-exclude').value = (rp.exclude || []).join(', ');
+    syncRkhPersonalModeUi();
     const areaChipRow = byId('wa-rkhp-area-chips');
     areaChipRow.replaceChildren();
     if (suggestions.area && suggestions.area.length) {
       areaChipRow.hidden = false;
-      areaChipRow.append(el('span', { class: 'muted mono-sm', text: 'Areas:' }));
+      areaChipRow.append(el('span', { class: 'field-label-mono', text: 'Areas' }));
       for (const a of suggestions.area) {
-        areaChipRow.append(el('button', { type: 'button', class: 'wa-chip', text: a, onclick: () => appendChipToken(byId('wa-rkhp-areas'), a) }));
+        areaChipRow.append(el('button', {
+          type: 'button',
+          class: 'wa-chip',
+          'data-token': a,
+          'aria-pressed': 'false',
+          text: a,
+          onclick: () => toggleChipToken(areasInput, a, areaChipRow),
+        }));
       }
+      syncChipStates(areasInput, areaChipRow);
     } else {
       areaChipRow.hidden = true;
     }
 
-    // Schedules table
-    const schedTbody = byId('wa-sched-tbody');
-    schedTbody.replaceChildren();
+    // Schedules board
+    const schedList = byId('wa-sched-list');
+    schedList.replaceChildren();
     const schedules = routes.schedules || [];
     if (!schedules.length) {
-      schedTbody.append(el('tr', {}, el('td', { colspan: '5', class: 'muted', text: 'No managed schedules yet. Click "Add schedule" to create one.' })));
+      schedList.append(el('p', {
+        class: 'empty-msg',
+        text: 'No managed schedules yet. Click "Add schedule" to schedule automated WhatsApp deliveries.',
+      }));
     } else {
       for (const s of schedules) {
-        schedTbody.append(el('tr', {}, [
-          el('td', {}, [
-            el('div', { text: s.label }),
-            s.slotPrefix ? el('div', { class: 'muted mono-sm', text: `slot prefix: ${s.slotPrefix}` }) : null,
+        schedList.append(el('div', { class: 'op-row op-row-wa-sched' }, [
+          el('div', {}, [
+            el('div', { class: 'op-primary', text: s.label }),
+            s.slotPrefix ? el('div', { class: 'op-secondary', text: `slot prefix: ${s.slotPrefix}` }) : null,
           ]),
-          el('td', { class: 'mono-sm', text: `${s.appId}/${s.topicId}` }),
-          el('td', { class: 'mono-sm', text: `${s.daysLabel || s.days} · ${(s.times || []).join(', ')}` }),
-          el('td', {}, makeBadge(s.enabled ? 'ACTIVE' : 'PAUSED', s.enabled ? 'ok' : 'idle')),
-          el('td', {}, el('div', { class: 'wa-row-actions' }, [
-            el('button', { type: 'button', class: 'btn btn-sm', text: s.enabled ? 'Pause' : 'Resume', onclick: () => toggleScheduleItem(s.id) }),
-            el('button', { type: 'button', class: 'btn btn-sm', text: 'Run Now', onclick: (e) => runScheduleItem(s, e.currentTarget) }),
-            el('button', { type: 'button', class: 'btn btn-sm', text: 'Edit', onclick: () => openScheduleForm(s) }),
-            el('button', { type: 'button', class: 'btn btn-sm btn-danger', text: 'Delete', onclick: () => deleteScheduleItem(s) }),
-          ])),
+          el('div', { class: 'mono-sm', text: `${s.appId}/${s.topicId}` }),
+          el('div', { class: 'mono-sm', text: `${s.daysLabel || s.days} · ${(s.times || []).join(', ')}` }),
+          el('div', {}, makeBadge(s.enabled ? 'ACTIVE' : 'PAUSED', s.enabled ? 'ok' : 'idle')),
+          el('div', { class: 'wa-action-col' }, [
+            el('div', { class: 'op-actions' }, [
+              el('button', { type: 'button', class: 'btn btn-sm', text: s.enabled ? 'Pause' : 'Resume', onclick: () => toggleScheduleItem(s.id) }),
+              el('button', { type: 'button', class: 'btn btn-sm', text: 'Run Now', onclick: (e) => runScheduleItem(s, e.currentTarget) }),
+              el('button', { type: 'button', class: 'btn btn-sm', text: 'Edit', onclick: () => openScheduleForm(s) }),
+              el('button', { type: 'button', class: 'btn btn-sm btn-danger', text: 'Delete', onclick: () => deleteScheduleItem(s) }),
+            ]),
+          ]),
         ]));
       }
     }
 
-    // Apps table
-    const appsTbody = byId('wa-apps-tbody');
-    appsTbody.replaceChildren();
-    for (const a of apps) {
-      const topicChips = el('div', { class: 'wa-chip-row' }, (a.topics || []).map((t) => el('span', { class: 'wa-chip', text: `${t.id}` })));
-      const cmdDesc = a.id === 'server-monitor'
-        ? 'internal (watchdog/deploy/security)'
-        : `${a.workdir || '(workdir not set)'} · ${a.command || ''} ${(a.args || []).join(' ')}`.trim();
-      const rowActions = el('div', { class: 'wa-row-actions' });
-      if (a.id !== 'server-monitor') {
-        rowActions.append(el('button', { type: 'button', class: 'btn btn-sm', text: 'Edit', onclick: () => openAppForm(a) }));
+    // Sources board
+    const appsList = byId('wa-apps-list');
+    appsList.replaceChildren();
+    if (!apps.length) {
+      appsList.append(el('p', { class: 'empty-msg', text: 'No notification sources configured.' }));
+    } else {
+      for (const a of apps) {
+        const topicChips = el('div', { class: 'wa-chip-row' }, (a.topics || []).map((t) => el('span', { class: 'wa-chip', text: t.id })));
+        const cmdDesc = a.id === 'server-monitor'
+          ? 'internal (watchdog/deploy/security)'
+          : `${a.workdir || '(workdir not set)'} · ${a.command || ''} ${(a.args || []).join(' ')}`.trim();
+        const rowActions = el('div', { class: 'op-actions' });
+        if (a.id !== 'server-monitor') {
+          rowActions.append(el('button', { type: 'button', class: 'btn btn-sm', text: 'Edit', onclick: () => openAppForm(a) }));
+        }
+        if (!a.builtin) {
+          rowActions.append(el('button', { type: 'button', class: 'btn btn-sm btn-danger', text: 'Delete', onclick: () => deleteAppItem(a) }));
+        }
+        appsList.append(el('div', { class: 'op-row op-row-wa-apps' }, [
+          el('div', {}, [
+            el('div', { class: 'op-primary', text: a.name }),
+            el('div', { class: 'op-secondary', text: a.id }),
+          ]),
+          el('div', {}, makeBadge(a.builtin ? 'BUILT-IN' : 'CUSTOM', a.builtin ? 'idle' : 'watch')),
+          el('div', { class: 'mono-sm wa-wrap-anywhere', text: cmdDesc }),
+          topicChips,
+          el('div', { class: 'wa-action-col' }, rowActions.childElementCount ? [rowActions] : [el('span', { class: 'meta-text', text: 'Internal' })]),
+        ]));
       }
-      if (!a.builtin) {
-        rowActions.append(el('button', { type: 'button', class: 'btn btn-sm btn-danger', text: 'Delete', onclick: () => deleteAppItem(a) }));
-      }
-      appsTbody.append(el('tr', {}, [
-        el('td', {}, [el('div', { text: a.name }), el('div', { class: 'muted mono-sm', text: a.id })]),
-        el('td', {}, makeBadge(a.builtin ? 'BUILT-IN' : 'CUSTOM', a.builtin ? 'idle' : 'watch')),
-        el('td', { class: 'mono-sm', text: cmdDesc }),
-        el('td', {}, topicChips),
-        el('td', {}, rowActions),
-      ]));
     }
   }
 
@@ -1414,27 +1489,60 @@
         const filterVal = existingMap.get(key) || '';
         const cb = el('input', { type: 'checkbox', class: 'wa-sub-cb', 'data-app': app.id, 'data-topic': topic.id });
         if (checked) cb.checked = true;
-        const left = el('label', { class: 'check-inline' }, [
+        const row = el('div', { class: 'wa-sub-row', 'data-checked': checked ? 'true' : 'false' });
+        cb.addEventListener('change', () => {
+          row.dataset.checked = cb.checked ? 'true' : 'false';
+        });
+        const left = el('label', { class: 'check-inline wa-sub-label' }, [
           cb,
-          el('span', { text: `${app.name} — ${topic.label}` }),
+          el('span', { class: 'tag', text: app.name }),
+          el('span', { class: 'wa-sub-topic', text: topic.label }),
         ]);
-        let right = el('span', { class: 'muted mono-sm', text: 'no filter' });
+        let right = el('span', { class: 'wa-sub-nofilter', text: 'All events (no filter)' });
         if (topic.filterType) {
           const inp = el('input', {
             type: 'text',
             class: 'wa-sub-filter',
             'data-app': app.id,
             'data-topic': topic.id,
+            'aria-label': `Filter ${topic.filterType.toUpperCase()} for ${app.name} ${topic.label}`,
             value: filterVal,
             placeholder: `Filter ${topic.filterType.toUpperCase()} (comma-separated, blank = all)`,
           });
           const chipList = topic.filterType === 'pt' ? (suggestions.pt || []) : (topic.filterType === 'area' ? (suggestions.area || []) : []);
           const chips = chipList.length
-            ? el('div', { class: 'wa-chip-row' }, chipList.map((tok) => el('button', { type: 'button', class: 'wa-chip', text: tok, onclick: () => { cb.checked = true; appendChipToken(inp, tok); } })))
+            ? el('div', { class: 'wa-chip-row' })
             : null;
-          right = el('div', {}, [inp, chips]);
+          if (chips) {
+            for (const tok of chipList) {
+              chips.append(el('button', {
+                type: 'button',
+                class: 'wa-chip',
+                'data-token': tok,
+                'aria-pressed': 'false',
+                text: tok,
+                onclick: () => {
+                  const added = toggleChipToken(inp, tok, chips);
+                  if (added && !cb.checked) {
+                    cb.checked = true;
+                    row.dataset.checked = 'true';
+                  }
+                },
+              }));
+            }
+            inp.addEventListener('input', () => {
+              syncChipStates(inp, chips);
+              if (inp.value.trim() && !cb.checked) {
+                cb.checked = true;
+                row.dataset.checked = 'true';
+              }
+            });
+            syncChipStates(inp, chips);
+          }
+          right = el('div', { class: 'wa-sub-filter-col' }, [inp, chips]);
         }
-        list.append(el('div', { class: 'wa-sub-item' }, [left, right]));
+        row.append(left, right);
+        list.append(row);
       }
     }
     byId('wa-rcpt-form-wrap').hidden = false;
@@ -1460,13 +1568,13 @@
       subscriptions,
     };
     const btn = byId('wa-rcpt-save-btn');
-    btn.disabled = true;
+    setButtonBusy(btn, true, 'Saving…');
     try {
       if (state.waEditingRcptId) {
-        await apiFetch(`/api/admin/hermes/wa/recipients/${encodeURIComponent(state.waEditingRcptId)}`, { method: 'PUT', body: JSON.stringify(payload) });
+        await apiFetch(`/api/admin/hermes/wa/recipients/${encodeURIComponent(state.waEditingRcptId)}`, { method: 'PUT', body: payload });
         showToast('Recipient updated.');
       } else {
-        await apiFetch('/api/admin/hermes/wa/recipients', { method: 'POST', body: JSON.stringify(payload) });
+        await apiFetch('/api/admin/hermes/wa/recipients', { method: 'POST', body: payload });
         showToast('Recipient added.');
       }
       byId('wa-rcpt-form-wrap').hidden = true;
@@ -1475,7 +1583,7 @@
       errBox.textContent = err.message;
       errBox.hidden = false;
     } finally {
-      btn.disabled = false;
+      setButtonBusy(btn, false);
     }
   }
 
@@ -1497,13 +1605,11 @@
   }
 
   async function runRecipientPing(id, btn) {
-    const orig = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = 'Sending…';
+    setButtonBusy(btn, true, 'Sending…');
     try {
       const res = await apiFetch(`/api/admin/hermes/wa/recipients/${encodeURIComponent(id)}/test`, {
         method: 'POST',
-        body: JSON.stringify({ mode: 'ping' }),
+        body: { mode: 'ping' },
       });
       state.waTestResults[id] = { ok: true, text: `PING OK · ${formatTs(res.ranAt)}` };
       showToast(`Test ping sent to ${res.phone}.`);
@@ -1511,8 +1617,7 @@
       state.waTestResults[id] = { ok: false, text: `PING FAIL · ${err.message}` };
       showToast(`Test ping failed: ${err.message}`, 'high');
     } finally {
-      btn.disabled = false;
-      btn.textContent = orig;
+      setButtonBusy(btn, false);
       renderHermesWa();
     }
   }
@@ -1547,12 +1652,11 @@
     const appId = byId('wa-test-live-app').value;
     const topicId = byId('wa-test-live-topic').value;
     const btn = byId('wa-test-live-go');
-    btn.disabled = true;
-    btn.textContent = 'Sending…';
+    setButtonBusy(btn, true, 'Sending…');
     try {
       const res = await apiFetch(`/api/admin/hermes/wa/recipients/${encodeURIComponent(id)}/test`, {
         method: 'POST',
-        body: JSON.stringify({ mode: 'live', appId, topicId }),
+        body: { mode: 'live', appId, topicId },
       });
       state.waTestResults[id] = { ok: true, text: `LIVE TEST OK (${appId}/${topicId}) · ${formatTs(res.ranAt)}` };
       showToast(`Test sample (${appId}) sent.`);
@@ -1561,8 +1665,7 @@
       state.waTestResults[id] = { ok: false, text: `LIVE TEST FAIL · ${err.message}` };
       showToast(`Test send failed: ${err.message}`, 'high');
     } finally {
-      btn.disabled = false;
-      btn.textContent = 'Send test sample';
+      setButtonBusy(btn, false);
       renderHermesWa();
     }
   }
@@ -1572,6 +1675,13 @@
     const errBox = byId('wa-rkhp-error');
     errBox.hidden = true;
     const mode = byId('wa-rkhp-mode').value;
+    const overridePhone = byId('wa-rkhp-override').value.trim();
+    if (mode === 'override' && !overridePhone) {
+      errBox.textContent = 'Override number is required when Delivery mode is set to Override.';
+      errBox.hidden = false;
+      byId('wa-rkhp-override').focus();
+      return;
+    }
     if (mode === 'live' && state.waData?.routes?.rkhPersonal?.mode !== 'live') {
       const { confirmed } = await openConfirm({
         title: 'Enable LIVE RKH personal reminders?',
@@ -1583,29 +1693,28 @@
     }
     const payload = {
       mode,
-      overridePhone: byId('wa-rkhp-override').value.trim(),
+      overridePhone,
       areas: splitCsv(byId('wa-rkhp-areas').value),
       exclude: splitCsv(byId('wa-rkhp-exclude').value),
     };
     const btn = byId('wa-rkhp-save-btn');
-    btn.disabled = true;
+    setButtonBusy(btn, true, 'Saving…');
     try {
-      await apiFetch('/api/admin/hermes/wa/rkh-personal', { method: 'PUT', body: JSON.stringify(payload) });
+      await apiFetch('/api/admin/hermes/wa/rkh-personal', { method: 'PUT', body: payload });
       showToast(`RKH Personal mode saved: ${mode.toUpperCase()}.`);
       await loadHermesWa();
     } catch (err) {
       errBox.textContent = err.message;
       errBox.hidden = false;
     } finally {
-      btn.disabled = false;
+      setButtonBusy(btn, false);
     }
   }
 
   async function runRkhPersonalPreview() {
     const out = byId('wa-rkhp-preview-out');
     const btn = byId('wa-rkhp-preview-btn');
-    btn.disabled = true;
-    btn.textContent = 'Loading…';
+    setButtonBusy(btn, true, 'Loading…');
     out.hidden = false;
     out.textContent = 'Running read-only dry-run preview…';
     try {
@@ -1614,8 +1723,7 @@
     } catch (err) {
       out.textContent = `Preview failed: ${err.message}`;
     } finally {
-      btn.disabled = false;
-      btn.textContent = 'Preview Dry-Run';
+      setButtonBusy(btn, false);
     }
   }
 
@@ -1659,6 +1767,7 @@
     }
     byId('wa-sched-error').hidden = true;
     byId('wa-sched-form-wrap').hidden = false;
+    byId('wa-sched-label').focus();
   }
 
   async function saveScheduleForm(evt) {
@@ -1686,13 +1795,13 @@
       enabled: byId('wa-sched-enabled').checked,
     };
     const btn = byId('wa-sched-save-btn');
-    btn.disabled = true;
+    setButtonBusy(btn, true, 'Saving…');
     try {
       let res;
       if (state.waEditingSchedId) {
-        res = await apiFetch(`/api/admin/hermes/wa/schedules/${encodeURIComponent(state.waEditingSchedId)}`, { method: 'PUT', body: JSON.stringify(payload) });
+        res = await apiFetch(`/api/admin/hermes/wa/schedules/${encodeURIComponent(state.waEditingSchedId)}`, { method: 'PUT', body: payload });
       } else {
-        res = await apiFetch('/api/admin/hermes/wa/schedules', { method: 'POST', body: JSON.stringify(payload) });
+        res = await apiFetch('/api/admin/hermes/wa/schedules', { method: 'POST', body: payload });
       }
       if (res.sync && res.sync.ok === false) {
         showBanner(`Schedule saved, but crontab sync failed: ${res.sync.error}`, 'high');
@@ -1705,7 +1814,7 @@
       errBox.textContent = err.message;
       errBox.hidden = false;
     } finally {
-      btn.disabled = false;
+      setButtonBusy(btn, false);
     }
   }
 
@@ -1729,9 +1838,7 @@
 
   async function runScheduleItem(s, btn) {
     const out = byId('wa-sched-run-out');
-    const orig = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = 'Running…';
+    setButtonBusy(btn, true, 'Running…');
     out.hidden = false;
     out.textContent = `Running "${s.label}"…`;
     try {
@@ -1742,8 +1849,7 @@
       out.textContent = `Run failed: ${err.message}`;
       showToast(`Schedule run failed: ${err.message}`, 'high');
     } finally {
-      btn.disabled = false;
-      btn.textContent = orig;
+      setButtonBusy(btn, false);
     }
   }
 
@@ -1778,6 +1884,7 @@
     byId('wa-app-topics').disabled = isBuiltin;
     byId('wa-app-error').hidden = true;
     byId('wa-app-form-wrap').hidden = false;
+    (app ? byId('wa-app-workdir') : byId('wa-app-id')).focus();
   }
 
   async function saveAppForm(evt) {
@@ -1785,7 +1892,7 @@
     const errBox = byId('wa-app-error');
     errBox.hidden = true;
     const btn = byId('wa-app-save-btn');
-    btn.disabled = true;
+    setButtonBusy(btn, true, 'Saving…');
     try {
       if (state.waEditingAppId) {
         const current = (state.waData?.routes?.apps || []).find((a) => a.id === state.waEditingAppId);
@@ -1801,7 +1908,7 @@
               return { id: (parts[0] || '').trim(), label: (parts[1] || parts[0] || '').trim(), filterType: (parts[2] || '').trim() };
             }),
           };
-        await apiFetch(`/api/admin/hermes/wa/apps/${encodeURIComponent(state.waEditingAppId)}`, { method: 'PUT', body: JSON.stringify(payload) });
+        await apiFetch(`/api/admin/hermes/wa/apps/${encodeURIComponent(state.waEditingAppId)}`, { method: 'PUT', body: payload });
         showToast('App source updated.');
       } else {
         const payload = {
@@ -1815,7 +1922,7 @@
             return { id: (parts[0] || '').trim(), label: (parts[1] || parts[0] || '').trim(), filterType: (parts[2] || '').trim() };
           }),
         };
-        await apiFetch('/api/admin/hermes/wa/apps', { method: 'POST', body: JSON.stringify(payload) });
+        await apiFetch('/api/admin/hermes/wa/apps', { method: 'POST', body: payload });
         showToast('Custom app added.');
       }
       byId('wa-app-form-wrap').hidden = true;
@@ -1824,7 +1931,7 @@
       errBox.textContent = err.message;
       errBox.hidden = false;
     } finally {
-      btn.disabled = false;
+      setButtonBusy(btn, false);
     }
   }
 
@@ -3268,7 +3375,16 @@
     byId('wa-test-live-go').addEventListener('click', runRecipientLiveTest);
 
     byId('wa-rkhp-form').addEventListener('submit', saveRkhPersonalForm);
+    byId('wa-rkhp-mode').addEventListener('change', syncRkhPersonalModeUi);
+    byId('wa-rkhp-areas').addEventListener('input', () => syncChipStates(byId('wa-rkhp-areas'), byId('wa-rkhp-area-chips')));
     byId('wa-rkhp-preview-btn').addEventListener('click', runRkhPersonalPreview);
+
+    document.querySelectorAll('.wa-form-cancel-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetId = btn.dataset.cancelTarget;
+        if (targetId && byId(targetId)) byId(targetId).hidden = true;
+      });
+    });
 
     byId('wa-sched-refresh').addEventListener('click', loadHermesWa);
     byId('wa-sched-add-btn').addEventListener('click', () => openScheduleForm(null));
